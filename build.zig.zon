@@ -42,8 +42,8 @@
         // The vectorized base64 that the guide's adapter brings in, so a test
         // runs the adapter the guide shows. Lazy: a consumer never fetches it.
         .stdx = .{
-            .url = "https://baskingspot.dev/stdx/v0.6.0.tar.gz",
-            .hash = "stdx-0.6.0-CcWegpsXEQBPvqhuSRRDiRjq08s5gXavvTuvoL-Bo3BE",
+            .url = "https://baskingspot.dev/stdx/v0.7.0.tar.gz",
+            .hash = "stdx-0.7.0-CcWegjd2EwBXWoLyHcyJ4DDyeDccHhV4B6IDieleNaUw",
             .lazy = true,
         },
     },

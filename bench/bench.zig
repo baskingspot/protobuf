@@ -1,4 +1,4 @@
-//! Benchmarks for the protobuf wire codec.
+//! Benchmarks for the protobuf wire codec and the message codec.
 //!
 //! The message the read benchmarks consume is built once, by this library's
 //! own writer. Unit tests pin correctness against hand-encoded bytes; these
@@ -7,13 +7,37 @@
 const std = @import("std");
 const Io = std.Io;
 const testingx = @import("testingx");
-const protobuf = @import("protobuf");
+const pb = @import("protobuf");
 
 var message_buf: [256]u8 = undefined;
 var message: []const u8 = &.{};
 
+/// The shape a repeated field arrives in: one record per element on the wire.
+const Item = struct {
+    pub const protobuf: pb.Descriptor(@This()) = .{
+        .n = pb.field(1),
+        .label = pb.string(2),
+    };
+
+    n: i32 = 0,
+    label: []const u8 = "",
+};
+
+const Batch = struct {
+    pub const protobuf: pb.Descriptor(@This()) = .{
+        .nums = pb.field(1),
+        .items = pb.field(2),
+    };
+
+    nums: []const u32 = &.{},
+    items: []const Item = &.{},
+};
+
+var batch_buf: [4096]u8 = undefined;
+var batch: []const u8 = &.{};
+
 /// One of each wire type, a nested message, and a packed repeated field.
-fn emit(w: *protobuf.Writer) !void {
+fn emit(w: *pb.Writer) !void {
     try w.writeTag(try .init(1, .varint));
     try w.writeScalar(.u32, 150);
 
@@ -24,7 +48,7 @@ fn emit(w: *protobuf.Writer) !void {
     {
         var nested_buf: [32]u8 = undefined;
         var nested_io: Io.Writer = .fixed(&nested_buf);
-        var nested: protobuf.Writer = .init(&nested_io);
+        var nested: pb.Writer = .init(&nested_io);
         try nested.writeTag(try .init(1, .varint));
         try nested.writeScalar(.i64, 42);
         try nested.writeTag(try .init(2, .fixed64));
@@ -36,7 +60,7 @@ fn emit(w: *protobuf.Writer) !void {
     {
         var repeated_buf: [16]u8 = undefined;
         var repeated_io: Io.Writer = .fixed(&repeated_buf);
-        var repeated: protobuf.Writer = .init(&repeated_io);
+        var repeated: pb.Writer = .init(&repeated_io);
         for ([_]u32{ 1, 2, 3, 4, 5 }) |v| try repeated.writeScalar(.u32, v);
         try w.writeLen(repeated_io.buffered());
     }
@@ -44,7 +68,7 @@ fn emit(w: *protobuf.Writer) !void {
 
 pub fn benchmarkMain(b: *testingx.B) !void {
     var io: Io.Writer = .fixed(&message_buf);
-    var w: protobuf.Writer = .init(&io);
+    var w: pb.Writer = .init(&io);
     try emit(&w);
     message = io.buffered();
 
@@ -55,6 +79,17 @@ pub fn benchmarkMain(b: *testingx.B) !void {
     try b.add("Read/Walk", benchmarkReadWalk);
     try b.add("Read/String", benchmarkReadString);
     try b.add("Write/Message", benchmarkWriteMessage);
+
+    var items: [128]Item = undefined;
+    for (&items, 0..) |*item, i| item.* = .{ .n = @intCast(i + 1), .label = "item" };
+    var nums: [128]u32 = undefined;
+    for (&nums, 0..) |*num, i| num.* = @intCast(i);
+
+    var batch_io: Io.Writer = .fixed(&batch_buf);
+    try pb.encode(Batch, .{ .nums = &nums, .items = &items }, .{}, &batch_io);
+    batch = batch_io.buffered();
+
+    try b.add("Decode/Repeated", benchmarkDecodeRepeated);
 }
 
 fn benchmarkVarintDecode(b: *testingx.B) !void {
@@ -63,18 +98,18 @@ fn benchmarkVarintDecode(b: *testingx.B) !void {
     var sink: u64 = 0;
     defer b.keepAlive(sink);
     while (try b.loop()) {
-        const value, const n = try protobuf.wire.decodeVarint(u64, &data);
+        const value, const n = try pb.wire.decodeVarint(u64, &data);
         sink +%= value +% n;
     }
 }
 
 fn benchmarkVarintEncode(b: *testingx.B) !void {
-    var buf: [protobuf.wire.max_varint_len]u8 = undefined;
+    var buf: [pb.wire.max_varint_len]u8 = undefined;
     var value: u64 = 0x3fffffff;
     var sink: usize = 0;
     defer b.keepAlive(sink);
     while (try b.loop()) {
-        const data = try protobuf.wire.encodeVarint(u64, value, &buf);
+        const data = try pb.wire.encodeVarint(u64, value, &buf);
         sink +%= data.len;
         value +%= 1;
     }
@@ -85,17 +120,17 @@ fn benchmarkZigzag(b: *testingx.B) !void {
     var sink: u64 = 0;
     defer b.keepAlive(sink);
     while (try b.loop()) {
-        sink +%= protobuf.wire.zigzagEncode(i64, value);
+        sink +%= pb.wire.zigzagEncode(i64, value);
         value = -%value;
     }
 }
 
 fn benchmarkTagParse(b: *testingx.B) !void {
-    var raw: u64 = (0x1F << 3) | @as(u64, @backingInt(protobuf.WireType.len));
+    var raw: u64 = (0x1F << 3) | @as(u64, @backingInt(pb.WireType.len));
     var sink: u32 = 0;
     defer b.keepAlive(sink);
     while (try b.loop()) {
-        const tag = try protobuf.Tag.parse(raw);
+        const tag = try pb.Tag.parse(raw);
         sink +%= tag.field_number;
         raw +%= 8;
     }
@@ -110,7 +145,7 @@ fn benchmarkReadWalk(b: *testingx.B) !void {
     defer b.keepAlive(sink + fields);
     while (try b.loop()) {
         var io: Io.Reader = .fixed(message);
-        var r: protobuf.Reader = .init(&io);
+        var r: pb.Reader = .init(&io);
         while (try r.next()) |field| {
             fields +%= 1;
             switch (field) {
@@ -134,7 +169,7 @@ fn benchmarkReadString(b: *testingx.B) !void {
     defer b.keepAlive(sink);
     while (try b.loop()) {
         var io: Io.Reader = .fixed(message);
-        var r: protobuf.Reader = .init(&io);
+        var r: pb.Reader = .init(&io);
         while (try r.next()) |field| {
             switch (field) {
                 .len => |f| {
@@ -148,6 +183,20 @@ fn benchmarkReadString(b: *testingx.B) !void {
     }
 }
 
+/// Decode a message whose two repeated fields hold 128 records each. A
+/// decoder that rebuilds the array per record goes quadratic here, and
+/// `--benchmem` shows the arena it leaves behind.
+fn benchmarkDecodeRepeated(b: *testingx.B) !void {
+    b.setBytes(@intCast(batch.len));
+    var sink: usize = 0;
+    defer b.keepAlive(sink);
+    while (try b.loop()) {
+        var parsed = try pb.decodeFromSlice(Batch, b.allocator, batch, .{});
+        sink +%= parsed.value.nums.len + parsed.value.items.len;
+        parsed.deinit();
+    }
+}
+
 fn benchmarkWriteMessage(b: *testingx.B) !void {
     b.setBytes(@intCast(message.len));
     var buf: [256]u8 = undefined;
@@ -155,7 +204,7 @@ fn benchmarkWriteMessage(b: *testingx.B) !void {
     defer b.keepAlive(sink);
     while (try b.loop()) {
         var io: Io.Writer = .fixed(&buf);
-        var w: protobuf.Writer = .init(&io);
+        var w: pb.Writer = .init(&io);
         try emit(&w);
         sink +%= io.buffered().len;
     }

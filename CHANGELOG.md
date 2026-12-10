@@ -5,6 +5,8 @@ All notable changes to protobuf are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
 ### Fixed
 
 - `pb.json.encode` overflowed its chunk arithmetic on a `bytes` field of 768

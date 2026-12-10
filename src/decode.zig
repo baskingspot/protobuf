@@ -187,25 +187,79 @@ const Ctx = struct {
     copy: bool,
 };
 
+/// One list per repeated field of `T`, and one for its `Unknown` field, kept
+/// while `readMessage` walks one message. Each element of a repeated message
+/// field is its own record on the wire; rebuilding the array per record would
+/// cost O(n^2), and an arena keeps every copy. Null until the first record.
+fn Pending(comptime T: type) type {
+    @setEvalBranchQuota(10_000);
+    const fields = proto.info(T).fields;
+    var types: [fields.len + 1]type = undefined;
+    for (fields, 0..) |f, i| {
+        types[i] = if (f.repeated) ?std.ArrayList(proto.ElemType(f.elem)) else void;
+    }
+    types[fields.len] = if (proto.hasUnknown(T)) ?std.ArrayList(proto.Unknown.Record) else void;
+    return @Tuple(&types);
+}
+
 fn readMessage(ctx: *Ctx, r: *Reader, comptime T: type, dst: *T) Error!void {
     const fields = comptime proto.info(T).fields;
+    const unknown_slot = fields.len;
+
+    var pending: Pending(T) = undefined;
+    inline for (0..fields.len + 1) |i| {
+        if (comptime @TypeOf(pending[i]) != void) pending[i] = null;
+    }
+    errdefer inline for (0..fields.len + 1) |i| {
+        if (comptime @TypeOf(pending[i]) != void) {
+            if (pending[i]) |*list| list.deinit(ctx.gpa);
+        }
+    };
+
     while (try r.next()) |field| {
         var claimed = false;
-        inline for (fields) |f| {
+        inline for (fields, 0..) |f, i| {
             if (comptime f.elem == .oneof) {
                 if (try readOneof(ctx, T, f, dst, field)) claimed = true;
             } else if (field.fieldNumber() == f.number) {
                 claimed = true;
-                if (!try readField(ctx, T, f, dst, field)) {
-                    try captureUnknown(ctx, T, dst, field);
+                if (!try readField(ctx, T, f, dst, &pending[i], field)) {
+                    try captureUnknown(ctx, T, dst, &pending[unknown_slot], field);
                 }
             }
         }
         // An unknown number, or a known number with a wire type the field does
         // not take, is skipped. A message with an `Unknown` field keeps it
         // instead, so the next encode writes it back.
-        if (!claimed) try captureUnknown(ctx, T, dst, field);
+        if (!claimed) try captureUnknown(ctx, T, dst, &pending[unknown_slot], field);
     }
+
+    inline for (fields, 0..) |f, i| {
+        if (comptime f.repeated) {
+            if (pending[i]) |*list| @field(dst, f.name) = try list.toOwnedSlice(ctx.gpa);
+        }
+    }
+    if (comptime proto.unknownFieldName(T)) |name| {
+        if (pending[unknown_slot]) |*list| {
+            @field(dst, name) = .{ .records = try list.toOwnedSlice(ctx.gpa) };
+        }
+    }
+}
+
+/// The list for one pending field, seeded on first use from what `dst`
+/// already holds: a message that arrives twice merges into one value.
+fn pendingList(
+    ctx: *Ctx,
+    comptime E: type,
+    pending: *?std.ArrayList(E),
+    existing: []const E,
+) Error!*std.ArrayList(E) {
+    if (pending.* == null) {
+        var list: std.ArrayList(E) = .empty;
+        try list.appendSlice(ctx.gpa, existing);
+        pending.* = list;
+    }
+    return &pending.*.?;
 }
 
 fn skip(field: Field) Error!void {
@@ -219,20 +273,19 @@ fn skip(field: Field) Error!void {
 /// Keep a field the message did not recognize, when the message declares an
 /// `Unknown` field. Without one the field is skipped, the way the reference
 /// parsers drop what they have no schema for.
-fn captureUnknown(ctx: *Ctx, comptime T: type, dst: *T, field: Field) Error!void {
+fn captureUnknown(
+    ctx: *Ctx,
+    comptime T: type,
+    dst: *T,
+    pending: anytype,
+    field: Field,
+) Error!void {
     if (comptime !proto.hasUnknown(T)) return skip(field);
+    const name = comptime proto.unknownFieldName(T).?;
 
     const record = try unknownRecord(ctx, field);
-    const s = @typeInfo(T).@"struct";
-    inline for (s.field_names, s.field_types) |name, Ty| {
-        if (Ty == proto.Unknown) {
-            var list: std.ArrayList(proto.Unknown.Record) = .empty;
-            defer list.deinit(ctx.gpa);
-            try list.appendSlice(ctx.gpa, @field(dst, name).records);
-            try list.append(ctx.gpa, record);
-            @field(dst, name) = .{ .records = try list.toOwnedSlice(ctx.gpa) };
-        }
-    }
+    const list = try pendingList(ctx, proto.Unknown.Record, pending, @field(dst, name).records);
+    try list.append(ctx.gpa, record);
 }
 
 /// One skipped field, as the wire value it arrived as.
@@ -292,6 +345,7 @@ fn readField(
     comptime T: type,
     comptime f: proto.Field,
     dst: *T,
+    pending: anytype,
     field: Field,
 ) Error!bool {
     const expected = proto.elemWireType(f.elem);
@@ -299,7 +353,7 @@ fn readField(
     if (field.wireType() != expected and !packed_arrival) return false;
 
     if (comptime f.repeated) {
-        try readRepeated(ctx, T, f, dst, field);
+        try readRepeated(ctx, T, f, dst, pending, field);
         return true;
     }
 
@@ -355,31 +409,27 @@ fn readRepeated(
     comptime T: type,
     comptime f: proto.Field,
     dst: *T,
+    pending: *?std.ArrayList(proto.ElemType(f.elem)),
     field: Field,
 ) Error!void {
     const E = proto.ElemType(f.elem);
-    var list: std.ArrayList(E) = .empty;
-    defer list.deinit(ctx.gpa);
-    // Seed from what earlier occurrences of this field already put here.
-    try list.appendSlice(ctx.gpa, @field(dst, f.name));
+    const list = try pendingList(ctx, E, pending, @field(dst, f.name));
 
     const numeric = comptime switch (f.elem) {
         .scalar, .@"enum" => true,
         else => false,
     };
     if (comptime f.elem == .message) {
-        try appendMessage(ctx, E, &list, field);
+        try appendMessage(ctx, E, list, field);
     } else if (comptime numeric) {
         if (field.wireType() == .len and proto.elemWireType(f.elem) != .len) {
-            try appendPacked(ctx, E, f, &list, field);
+            try appendPacked(ctx, E, f, list, field);
         } else {
-            try appendOne(ctx, E, f, &list, field);
+            try appendOne(ctx, E, f, list, field);
         }
     } else {
-        try appendOne(ctx, E, f, &list, field);
+        try appendOne(ctx, E, f, list, field);
     }
-
-    @field(dst, f.name) = try list.toOwnedSlice(ctx.gpa);
 }
 
 fn appendMessage(ctx: *Ctx, comptime E: type, list: *std.ArrayList(E), field: Field) Error!void {

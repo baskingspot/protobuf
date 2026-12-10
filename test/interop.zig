@@ -703,3 +703,81 @@ test "a map is a JSON object and an entry list on the wire" {
     try testing.expectEqualStrings("two", parsed.value.by_id[1].value);
     try testing.expectEqualStrings("first", parsed.value.nodes[0].value.label);
 }
+
+/// A message with a repeated scalar, a repeated message, and a collector, for
+/// the tests of fields that arrive in more than one record.
+const Gather = struct {
+    pub const protobuf: pb.Descriptor(@This()) = .{
+        .nums = pb.field(1),
+        .leaves = pb.field(2),
+        .tag = pb.field(3),
+    };
+
+    nums: []const u32 = &.{},
+    leaves: []const Inner = &.{},
+    tag: u32 = 0,
+    unknown: pb.Unknown = .{},
+};
+
+const GatherHolder = struct {
+    pub const protobuf: pb.Descriptor(@This()) = .{ .gather = pb.field(1) };
+
+    gather: Gather = .{},
+};
+
+test "a repeated field gathers every record in wire order, across merges" {
+    const bytes = [_]u8{
+        0x0a, 0x12, // gather {
+        0x0a, 0x02, 0x01, 0x02, // nums: packed [1, 2]
+        0x12, 0x02, 0x08, 0x01, // leaves { n: 1 }
+        0x48, 0x07, // field 9, unknown
+        0x18, 0x09, // tag: 9
+        0x08, 0x03, // nums: 3, unpacked
+        0x12, 0x02, 0x08, 0x02, // leaves { n: 2 }
+        // }
+        0x0a, 0x08, // gather again, which merges {
+        0x08, 0x04, // nums: 4
+        0x50, 0x08, // field 10, unknown
+        0x12, 0x02, 0x08, 0x03, // leaves { n: 3 }
+        // }
+    };
+
+    var parsed = try pb.decodeFromSlice(GatherHolder, testing.allocator, &bytes, .{});
+    defer parsed.deinit();
+    const gather = parsed.value.gather;
+    try testing.expectEqualSlices(u32, &.{ 1, 2, 3, 4 }, gather.nums);
+    try testing.expectEqual(@as(usize, 3), gather.leaves.len);
+    for (gather.leaves, 1..) |leaf, n| try testing.expectEqual(@as(i32, @intCast(n)), leaf.n);
+    try testing.expectEqual(@as(u32, 9), gather.tag);
+    try testing.expectEqual(@as(usize, 2), gather.unknown.records.len);
+    try testing.expectEqual(@as(u32, 9), gather.unknown.records[0].varint.number);
+    try testing.expectEqual(@as(u32, 10), gather.unknown.records[1].varint.number);
+}
+
+test "a field of n records allocates in proportion to n" {
+    const n = 1000;
+    const leaves = try testing.allocator.alloc(Inner, n);
+    defer testing.allocator.free(leaves);
+    const records = try testing.allocator.alloc(pb.Unknown.Record, n);
+    defer testing.allocator.free(records);
+    for (leaves, records, 0..) |*leaf, *record, i| {
+        leaf.* = .{ .n = @intCast(i) };
+        record.* = .{ .varint = .{ .number = 9, .value = i } };
+    }
+
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    const source: Gather = .{ .leaves = leaves, .unknown = .{ .records = records } };
+    try pb.encode(Gather, source, .{}, &out.writer);
+
+    var counting: testing.FailingAllocator = .init(testing.allocator, .{});
+    var parsed = try pb.decodeFromSlice(Gather, counting.allocator(), out.written(), .{});
+    defer parsed.deinit();
+    try testing.expectEqual(@as(usize, n), parsed.value.leaves.len);
+    try testing.expectEqual(@as(usize, n), parsed.value.unknown.records.len);
+
+    // Rebuilding the array per record costs n^2 / 2 elements, about 500 times
+    // this bound at n = 1000. A growing list stays within a small multiple.
+    const elements = n * (@sizeOf(Inner) + @sizeOf(pb.Unknown.Record));
+    try testing.expect(counting.allocated_bytes < 8 * elements);
+}

@@ -10,6 +10,9 @@ All notable changes to protobuf are recorded here. The format follows
 - `pb.json.encode` overflowed its chunk arithmetic on a `bytes` field of 768
   bytes or more. A payload that size is now one chunk of 3 KiB, and a test
   covers a blob larger than a chunk.
+- Decoding a repeated field, or an `Unknown` collector, copied the whole array
+  for every record, so n elements cost O(n^2) memory, all of it kept by the
+  arena: 156 MB for 1000 etcd watch events. It is now O(n): 1.2 MB.
 
 ### Added
 

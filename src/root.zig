@@ -10,6 +10,7 @@
 //! https://protobuf.dev/programming-guides/encoding/
 
 const std = @import("std");
+const testing = std.testing;
 
 /// Decode one message from a reader, copying strings and bytes into an arena.
 pub const decode = @import("decode.zig").decode;
@@ -85,5 +86,5 @@ pub const Tag = wire.Tag;
 pub const Writer = @import("Writer.zig");
 
 test {
-    std.testing.refAllDecls(@This());
+    testing.refAllDecls(@This());
 }

@@ -316,7 +316,7 @@ test "an Unknown field keeps what the schema does not have" {
 
         key: []const u8 = "",
         value: []const u8 = "",
-        unknown: pb.Unknown = .{},
+        unknown: pb.Unknown = .empty,
     };
 
     // The same bytes as above: field 9 varint 42, field 1 with the wrong wire

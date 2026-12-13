@@ -39,6 +39,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Scanner = std.json.Scanner;
+const testing = std.testing;
 
 const proto = @import("proto.zig");
 const wire = @import("wire.zig");
@@ -47,6 +48,7 @@ const decode_mod = @import("decode.zig");
 const wkt = @import("wkt.zig");
 
 /// Options for `encode`, `decode`, and `decodeLeaky`.
+// ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
 pub const Options = struct {
     /// Write the Zig field names instead of their lowerCamelCase JSON names.
     /// The parser accepts either spelling whatever this is set to.
@@ -867,24 +869,24 @@ fn snakeCase(gpa: Allocator, path: []const u8) Error![]const u8 {
 }
 
 test jsonName {
-    try std.testing.expectEqualStrings("userId", comptime jsonName("user_id"));
-    try std.testing.expectEqualStrings("type", comptime jsonName("type"));
-    try std.testing.expectEqualStrings("i32", comptime jsonName("i32"));
-    try std.testing.expectEqualStrings(
+    try testing.expectEqualStrings("userId", comptime jsonName("user_id"));
+    try testing.expectEqualStrings("type", comptime jsonName("type"));
+    try testing.expectEqualStrings("i32", comptime jsonName("i32"));
+    try testing.expectEqualStrings(
         "sourceContextFilePath",
         comptime jsonName("source_context_file_path"),
     );
 }
 
 test "snake case is the inverse for the paths it writes" {
-    const gpa = std.testing.allocator;
+    const gpa = testing.allocator;
     const snake = try snakeCase(gpa, "user.displayName");
     defer gpa.free(snake);
-    try std.testing.expectEqualStrings("user.display_name", snake);
+    try testing.expectEqualStrings("user.display_name", snake);
 }
 
 test "base64 accepts both alphabets and no padding, and a codec can be supplied" {
-    const gpa = std.testing.allocator;
+    const gpa = testing.allocator;
     const cases = [_]struct { text: []const u8, bytes: []const u8 }{
         .{ .text = "aGVsbG8=", .bytes = "hello" },
         .{ .text = "aGVsbG8", .bytes = "hello" },
@@ -896,15 +898,15 @@ test "base64 accepts both alphabets and no padding, and a codec can be supplied"
     for (cases) |case| {
         const bytes = try decodeBase64(gpa, case.text, base64_std);
         defer gpa.free(bytes);
-        try std.testing.expectEqualSlices(u8, case.bytes, bytes);
+        try testing.expectEqualSlices(u8, case.bytes, bytes);
     }
 
     // Only the padded standard form skips the copy.
-    try std.testing.expect(isCanonicalBase64("aGVsbG8="));
-    try std.testing.expect(isCanonicalBase64(""));
-    try std.testing.expect(!isCanonicalBase64("aGVsbG8"));
-    try std.testing.expect(!isCanonicalBase64("-_8="));
-    try std.testing.expect(!isCanonicalBase64("A==="));
+    try testing.expect(isCanonicalBase64("aGVsbG8="));
+    try testing.expect(isCanonicalBase64(""));
+    try testing.expect(!isCanonicalBase64("aGVsbG8"));
+    try testing.expect(!isCanonicalBase64("-_8="));
+    try testing.expect(!isCanonicalBase64("A==="));
 }
 
 /// A codec that counts calls, to show that `Options.base64` is the one used.
@@ -931,7 +933,7 @@ const Counting = struct {
 };
 
 test "a bytes field larger than a chunk survives, and the codec is the one passed" {
-    const gpa = std.testing.allocator;
+    const gpa = testing.allocator;
 
     var blob: [8000]u8 = undefined;
     var seed: u64 = 1;
@@ -947,7 +949,7 @@ test "a bytes field larger than a chunk survives, and the codec is the one passe
     Counting.encoded = 0;
     Counting.decoded = 0;
     try encode(test_Msg, .{ .blob = &blob }, .{ .base64 = Counting.codec }, &out.writer);
-    try std.testing.expect(Counting.encoded > 1);
+    try testing.expect(Counting.encoded > 1);
 
     var parsed = try decode(
         test_Msg,
@@ -956,14 +958,14 @@ test "a bytes field larger than a chunk survives, and the codec is the one passe
         gpa,
     );
     defer parsed.deinit();
-    try std.testing.expect(Counting.decoded >= 1);
-    try std.testing.expectEqualSlices(u8, &blob, parsed.value.blob);
+    try testing.expect(Counting.decoded >= 1);
+    try testing.expectEqualSlices(u8, &blob, parsed.value.blob);
 
     // The bytes on the wire are the same whichever codec wrote them.
     var plain: Io.Writer.Allocating = .init(gpa);
     defer plain.deinit();
     try encode(test_Msg, .{ .blob = &blob }, .{}, &plain.writer);
-    try std.testing.expectEqualStrings(plain.written(), out.written());
+    try testing.expectEqualStrings(plain.written(), out.written());
 }
 
 const test_Kind = enum(i32) {
@@ -1046,122 +1048,122 @@ const test_sample_json =
     "\"words\":[\"a\",\"\"],\"nums\":[1,-2],\"number\":3,\"userId\":42}";
 
 test "a message writes the mapping, and reads it back" {
-    var out: Io.Writer.Allocating = .init(std.testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try encode(test_Msg, testSample(), .{}, &out.writer);
-    try std.testing.expectEqualStrings(test_sample_json, out.written());
+    try testing.expectEqualStrings(test_sample_json, out.written());
 
-    var parsed = try decode(test_Msg, test_sample_json, .{}, std.testing.allocator);
+    var parsed = try decode(test_Msg, test_sample_json, .{}, testing.allocator);
     defer parsed.deinit();
     const back = parsed.value;
 
-    try std.testing.expectEqual(@as(i32, 7), back.id);
-    try std.testing.expectEqual(@as(i64, -9_000_000_000_000), back.big);
-    try std.testing.expect(back.flag);
-    try std.testing.expectEqual(@as(f64, 1.5), back.flt);
-    try std.testing.expectEqualStrings("hello", back.text);
-    try std.testing.expectEqualSlices(u8, &.{ 0xfb, 0xff }, back.blob);
-    try std.testing.expectEqual(test_Kind.FIRST, back.kind);
-    try std.testing.expectEqual(@as(i32, 1), back.inner.n);
-    try std.testing.expectEqualStrings("x", back.inner.label);
-    try std.testing.expectEqual(@as(usize, 2), back.words.len);
-    try std.testing.expectEqualStrings("", back.words[1]);
-    try std.testing.expectEqualSlices(i32, &.{ 1, -2 }, back.nums);
-    try std.testing.expectEqual(@as(i32, 3), back.pick.?.number);
-    try std.testing.expectEqual(@as(i32, 42), back.user_id);
+    try testing.expectEqual(@as(i32, 7), back.id);
+    try testing.expectEqual(@as(i64, -9_000_000_000_000), back.big);
+    try testing.expect(back.flag);
+    try testing.expectEqual(@as(f64, 1.5), back.flt);
+    try testing.expectEqualStrings("hello", back.text);
+    try testing.expectEqualSlices(u8, &.{ 0xfb, 0xff }, back.blob);
+    try testing.expectEqual(test_Kind.FIRST, back.kind);
+    try testing.expectEqual(@as(i32, 1), back.inner.n);
+    try testing.expectEqualStrings("x", back.inner.label);
+    try testing.expectEqual(@as(usize, 2), back.words.len);
+    try testing.expectEqualStrings("", back.words[1]);
+    try testing.expectEqualSlices(i32, &.{ 1, -2 }, back.nums);
+    try testing.expectEqual(@as(i32, 3), back.pick.?.number);
+    try testing.expectEqual(@as(i32, 42), back.user_id);
 }
 
 test "the proto names are written when asked for" {
-    var out: Io.Writer.Allocating = .init(std.testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try encode(test_Msg, .{ .user_id = 42 }, .{ .use_proto_names = true }, &out.writer);
-    try std.testing.expectEqualStrings("{\"user_id\":42}", out.written());
+    try testing.expectEqualStrings("{\"user_id\":42}", out.written());
 
     // The parser reads either spelling whatever the option says.
-    var parsed = try decode(test_Msg, "{\"user_id\":42}", .{}, std.testing.allocator);
+    var parsed = try decode(test_Msg, "{\"user_id\":42}", .{}, testing.allocator);
     defer parsed.deinit();
-    try std.testing.expectEqual(@as(i32, 42), parsed.value.user_id);
+    try testing.expectEqual(@as(i32, 42), parsed.value.user_id);
 }
 
 test "a number and a string both parse, and out-of-range is an error" {
-    var from_string = try decode(test_Msg, "{\"big\":\"-5\"}", .{}, std.testing.allocator);
+    var from_string = try decode(test_Msg, "{\"big\":\"-5\"}", .{}, testing.allocator);
     defer from_string.deinit();
-    try std.testing.expectEqual(@as(i64, -5), from_string.value.big);
+    try testing.expectEqual(@as(i64, -5), from_string.value.big);
 
-    var from_number = try decode(test_Msg, "{\"big\":-5}", .{}, std.testing.allocator);
+    var from_number = try decode(test_Msg, "{\"big\":-5}", .{}, testing.allocator);
     defer from_number.deinit();
-    try std.testing.expectEqual(@as(i64, -5), from_number.value.big);
+    try testing.expectEqual(@as(i64, -5), from_number.value.big);
 
-    try std.testing.expectError(
+    try testing.expectError(
         error.InvalidValue,
-        decode(test_Msg, "{\"id\":9999999999}", .{}, std.testing.allocator),
+        decode(test_Msg, "{\"id\":9999999999}", .{}, testing.allocator),
     );
 }
 
 test "null leaves a field alone and unknown keys are refused" {
-    var parsed = try decode(test_Msg, "{\"id\":null,\"nick\":null}", .{}, std.testing.allocator);
+    var parsed = try decode(test_Msg, "{\"id\":null,\"nick\":null}", .{}, testing.allocator);
     defer parsed.deinit();
-    try std.testing.expectEqual(@as(i32, 0), parsed.value.id);
-    try std.testing.expectEqual(@as(?[]const u8, null), parsed.value.nick);
+    try testing.expectEqual(@as(i32, 0), parsed.value.id);
+    try testing.expectEqual(@as(?[]const u8, null), parsed.value.nick);
 
-    try std.testing.expectError(
+    try testing.expectError(
         error.UnknownField,
-        decode(test_Msg, "{\"nope\":1}", .{}, std.testing.allocator),
+        decode(test_Msg, "{\"nope\":1}", .{}, testing.allocator),
     );
 
     var ignored = try decode(
         test_Msg,
         "{\"nope\":{\"a\":[1,2]},\"id\":5}",
         .{ .ignore_unknown_fields = true },
-        std.testing.allocator,
+        testing.allocator,
     );
     defer ignored.deinit();
-    try std.testing.expectEqual(@as(i32, 5), ignored.value.id);
+    try testing.expectEqual(@as(i32, 5), ignored.value.id);
 }
 
 test "floats that JSON cannot say are strings" {
-    var out: Io.Writer.Allocating = .init(std.testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try encode(test_Msg, .{ .flt = std.math.nan(f64) }, .{}, &out.writer);
-    try std.testing.expectEqualStrings("{\"flt\":\"NaN\"}", out.written());
+    try testing.expectEqualStrings("{\"flt\":\"NaN\"}", out.written());
 
-    var parsed = try decode(test_Msg, "{\"flt\":\"-Infinity\"}", .{}, std.testing.allocator);
+    var parsed = try decode(test_Msg, "{\"flt\":\"-Infinity\"}", .{}, testing.allocator);
     defer parsed.deinit();
-    try std.testing.expect(std.math.isInf(parsed.value.flt));
-    try std.testing.expect(parsed.value.flt < 0);
+    try testing.expect(std.math.isInf(parsed.value.flt));
+    try testing.expect(parsed.value.flt < 0);
 }
 
 test "trailing characters are refused" {
     // The scanner sees a second document before `end` does.
-    try std.testing.expectError(
+    try testing.expectError(
         error.SyntaxError,
-        decode(test_Msg, "{} {}", .{}, std.testing.allocator),
+        decode(test_Msg, "{} {}", .{}, testing.allocator),
     );
 }
 
 test "an enum tag with no member is refused" {
-    try std.testing.expectError(
+    try testing.expectError(
         error.UnknownEnumTag,
-        decode(test_Msg, "{\"kind\":\"NOPE\"}", .{}, std.testing.allocator),
+        decode(test_Msg, "{\"kind\":\"NOPE\"}", .{}, testing.allocator),
     );
-    try std.testing.expectError(
+    try testing.expectError(
         error.UnknownEnumTag,
-        decode(test_Msg, "{\"kind\":9}", .{}, std.testing.allocator),
+        decode(test_Msg, "{\"kind\":9}", .{}, testing.allocator),
     );
 }
 
 test "a string is escaped and a slash is not" {
-    var out: Io.Writer.Allocating = .init(std.testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try encode(test_Msg, .{ .text = "a\"b\\c\td\u{1F600}" }, .{}, &out.writer);
-    try std.testing.expectEqualStrings(
+    try testing.expectEqualStrings(
         "{\"text\":\"a\\\"b\\\\c\\td\u{1F600}\"}",
         out.written(),
     );
 
-    var parsed = try decode(test_Msg, out.written(), .{}, std.testing.allocator);
+    var parsed = try decode(test_Msg, out.written(), .{}, testing.allocator);
     defer parsed.deinit();
-    try std.testing.expectEqualStrings("a\"b\\c\td\u{1F600}", parsed.value.text);
+    try testing.expectEqualStrings("a\"b\\c\td\u{1F600}", parsed.value.text);
 }
 
 test "a map is an object, and an integer key is a quoted member name" {
@@ -1200,26 +1202,26 @@ test "a map is an object, and an integer key is a quoted member name" {
         .named = &.{.{ .key = "a", .value = .{ .n = 1, .label = "first" } }},
     };
 
-    var out: Io.Writer.Allocating = .init(std.testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try encode(Msg, value, .{}, &out.writer);
-    try std.testing.expectEqualStrings(
+    try testing.expectEqualStrings(
         "{\"byId\":{\"2\":\"two\",\"10\":\"ten\"},\"named\":{\"a\":{\"n\":1,\"label\":\"first\"}}}",
         out.written(),
     );
 
-    var parsed = try decode(Msg, out.written(), .{}, std.testing.allocator);
+    var parsed = try decode(Msg, out.written(), .{}, testing.allocator);
     defer parsed.deinit();
-    try std.testing.expectEqual(@as(usize, 2), parsed.value.by_id.len);
-    try std.testing.expectEqual(@as(i32, 10), parsed.value.by_id[1].key);
-    try std.testing.expectEqualStrings("ten", parsed.value.by_id[1].value);
-    try std.testing.expectEqualStrings("a", parsed.value.named[0].key);
-    try std.testing.expectEqualStrings("first", parsed.value.named[0].value.label);
+    try testing.expectEqual(@as(usize, 2), parsed.value.by_id.len);
+    try testing.expectEqual(@as(i32, 10), parsed.value.by_id[1].key);
+    try testing.expectEqualStrings("ten", parsed.value.by_id[1].value);
+    try testing.expectEqualStrings("a", parsed.value.named[0].key);
+    try testing.expectEqualStrings("first", parsed.value.named[0].value.label);
 
     // A member name that is not a number is not a key of an integer map.
-    try std.testing.expectError(
+    try testing.expectError(
         error.InvalidValue,
-        decode(Msg, "{\"byId\":{\"one\":\"x\"}}", .{}, std.testing.allocator),
+        decode(Msg, "{\"byId\":{\"one\":\"x\"}}", .{}, testing.allocator),
     );
 }
 
@@ -1256,21 +1258,21 @@ test "the well-known types have their own forms" {
         "\"count\":5,\"raw\":\"+/8=\",\"mask\":\"userId,displayName\"," ++
         "\"nothing\":{}}";
 
-    var out: Io.Writer.Allocating = .init(std.testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try encode(When, value, .{}, &out.writer);
-    try std.testing.expectEqualStrings(expected, out.written());
+    try testing.expectEqualStrings(expected, out.written());
 
-    var parsed = try decode(When, expected, .{}, std.testing.allocator);
+    var parsed = try decode(When, expected, .{}, testing.allocator);
     defer parsed.deinit();
     const back = parsed.value;
-    try std.testing.expectEqual(@as(i64, 1_712_320_496), back.when.?.seconds);
-    try std.testing.expectEqual(@as(i32, 500_000_000), back.when.?.nanos);
-    try std.testing.expectEqual(@as(i64, -3), back.how_long.?.seconds);
-    try std.testing.expectEqual(@as(i32, -500_000_000), back.how_long.?.nanos);
-    try std.testing.expectEqual(@as(i32, 5), back.count.?.value);
-    try std.testing.expectEqualSlices(u8, &.{ 0xfb, 0xff }, back.raw.?.value);
-    try std.testing.expectEqual(@as(usize, 2), back.mask.?.paths.len);
-    try std.testing.expectEqualStrings("user_id", back.mask.?.paths[0]);
-    try std.testing.expectEqualStrings("display_name", back.mask.?.paths[1]);
+    try testing.expectEqual(@as(i64, 1_712_320_496), back.when.?.seconds);
+    try testing.expectEqual(@as(i32, 500_000_000), back.when.?.nanos);
+    try testing.expectEqual(@as(i64, -3), back.how_long.?.seconds);
+    try testing.expectEqual(@as(i32, -500_000_000), back.how_long.?.nanos);
+    try testing.expectEqual(@as(i32, 5), back.count.?.value);
+    try testing.expectEqualSlices(u8, &.{ 0xfb, 0xff }, back.raw.?.value);
+    try testing.expectEqual(@as(usize, 2), back.mask.?.paths.len);
+    try testing.expectEqualStrings("user_id", back.mask.?.paths[0]);
+    try testing.expectEqualStrings("display_name", back.mask.?.paths[1]);
 }

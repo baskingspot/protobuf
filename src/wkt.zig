@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const testing = std.testing;
 
 const proto = @import("proto.zig");
 
@@ -41,6 +42,7 @@ pub const Form = enum {
 };
 
 /// An instant, `google.protobuf.Timestamp`.
+// ast-grep-ignore: public-struct-field-default -- message schema: proto.info requires a default
 pub const Timestamp = struct {
     pub const protobuf: proto.Descriptor(@This()) = .{
         .seconds = proto.field(1),
@@ -54,6 +56,7 @@ pub const Timestamp = struct {
 };
 
 /// A signed span of time, `google.protobuf.Duration`.
+// ast-grep-ignore: public-struct-field-default -- message schema: proto.info requires a default
 pub const Duration = struct {
     pub const protobuf: proto.Descriptor(@This()) = .{
         .seconds = proto.field(1),
@@ -66,6 +69,7 @@ pub const Duration = struct {
 };
 
 /// A set of field paths, `google.protobuf.FieldMask`.
+// ast-grep-ignore: public-struct-field-default -- message schema: proto.info requires a default
 pub const FieldMask = struct {
     pub const protobuf: proto.Descriptor(@This()) = .{
         .paths = proto.string(1),
@@ -80,54 +84,63 @@ pub const Empty = struct {
 };
 
 /// A `double` with presence, `google.protobuf.DoubleValue`.
+// ast-grep-ignore: public-struct-field-default -- message schema: proto.info requires a default
 pub const DoubleValue = struct {
     pub const protobuf: proto.Descriptor(@This()) = .{ .value = proto.field(1) };
     value: f64 = 0,
 };
 
 /// A `float` with presence, `google.protobuf.FloatValue`.
+// ast-grep-ignore: public-struct-field-default -- message schema: proto.info requires a default
 pub const FloatValue = struct {
     pub const protobuf: proto.Descriptor(@This()) = .{ .value = proto.field(1) };
     value: f32 = 0,
 };
 
 /// An `int64` with presence, `google.protobuf.Int64Value`.
+// ast-grep-ignore: public-struct-field-default -- message schema: proto.info requires a default
 pub const Int64Value = struct {
     pub const protobuf: proto.Descriptor(@This()) = .{ .value = proto.field(1) };
     value: i64 = 0,
 };
 
 /// A `uint64` with presence, `google.protobuf.UInt64Value`.
+// ast-grep-ignore: public-struct-field-default -- message schema: proto.info requires a default
 pub const UInt64Value = struct {
     pub const protobuf: proto.Descriptor(@This()) = .{ .value = proto.field(1) };
     value: u64 = 0,
 };
 
 /// An `int32` with presence, `google.protobuf.Int32Value`.
+// ast-grep-ignore: public-struct-field-default -- message schema: proto.info requires a default
 pub const Int32Value = struct {
     pub const protobuf: proto.Descriptor(@This()) = .{ .value = proto.field(1) };
     value: i32 = 0,
 };
 
 /// A `uint32` with presence, `google.protobuf.UInt32Value`.
+// ast-grep-ignore: public-struct-field-default -- message schema: proto.info requires a default
 pub const UInt32Value = struct {
     pub const protobuf: proto.Descriptor(@This()) = .{ .value = proto.field(1) };
     value: u32 = 0,
 };
 
 /// A `bool` with presence, `google.protobuf.BoolValue`.
+// ast-grep-ignore: public-struct-field-default -- message schema: proto.info requires a default
 pub const BoolValue = struct {
     pub const protobuf: proto.Descriptor(@This()) = .{ .value = proto.field(1) };
     value: bool = false,
 };
 
 /// A `string` with presence, `google.protobuf.StringValue`.
+// ast-grep-ignore: public-struct-field-default -- message schema: proto.info requires a default
 pub const StringValue = struct {
     pub const protobuf: proto.Descriptor(@This()) = .{ .value = proto.string(1) };
     value: []const u8 = "",
 };
 
 /// `bytes` with presence, `google.protobuf.BytesValue`.
+// ast-grep-ignore: public-struct-field-default -- message schema: proto.info requires a default
 pub const BytesValue = struct {
     pub const protobuf: proto.Descriptor(@This()) = .{ .value = proto.bytes(1) };
     value: []const u8 = "",
@@ -377,19 +390,19 @@ fn civilFromDays(days: i64) struct { year: u32, month: u32, day: u32 } {
 }
 
 test "civil dates round-trip" {
-    try std.testing.expectEqual(@as(i64, 0), daysFromCivil(1970, 1, 1));
-    try std.testing.expectEqual(@as(i64, -1), daysFromCivil(1969, 12, 31));
-    try std.testing.expectEqual(@as(i64, 19_818), daysFromCivil(2024, 4, 5));
+    try testing.expectEqual(@as(i64, 0), daysFromCivil(1970, 1, 1));
+    try testing.expectEqual(@as(i64, -1), daysFromCivil(1969, 12, 31));
+    try testing.expectEqual(@as(i64, 19_818), daysFromCivil(2024, 4, 5));
 
     for ([_]i64{ -719_162, -1, 0, 19_818, 2_932_896 }) |days| {
         const date = civilFromDays(days);
-        try std.testing.expectEqual(days, daysFromCivil(date.year, date.month, date.day));
+        try testing.expectEqual(days, daysFromCivil(date.year, date.month, date.day));
     }
 
     const date = civilFromDays(19_818);
-    try std.testing.expectEqual(@as(u32, 2024), date.year);
-    try std.testing.expectEqual(@as(u32, 4), date.month);
-    try std.testing.expectEqual(@as(u32, 5), date.day);
+    try testing.expectEqual(@as(u32, 2024), date.year);
+    try testing.expectEqual(@as(u32, 4), date.month);
+    try testing.expectEqual(@as(u32, 5), date.day);
 }
 
 test "timestamps write what they parsed" {
@@ -407,26 +420,26 @@ test "timestamps write what they parsed" {
         var buffer: [64]u8 = undefined;
         var io: Io.Writer = .fixed(&buffer);
         try writeTimestamp(&io, parsed);
-        try std.testing.expectEqualStrings(text, io.buffered());
+        try testing.expectEqualStrings(text, io.buffered());
     }
 }
 
 test "a timestamp keeps the instant and drops the offset" {
-    try std.testing.expectEqual(@as(i64, 0), (try parseTimestamp("1970-01-01T00:00:00Z")).seconds);
-    try std.testing.expectEqual(
+    try testing.expectEqual(@as(i64, 0), (try parseTimestamp("1970-01-01T00:00:00Z")).seconds);
+    try testing.expectEqual(
         @as(i64, -1),
         (try parseTimestamp("1969-12-31T23:59:59Z")).seconds,
     );
 
     const plus = try parseTimestamp("2024-04-05T14:34:56+02:00");
     const minus = try parseTimestamp("2024-04-05T10:34:56-02:00");
-    try std.testing.expectEqual(@as(i64, 1_712_320_496), plus.seconds);
-    try std.testing.expectEqual(@as(i64, 1_712_320_496), minus.seconds);
+    try testing.expectEqual(@as(i64, 1_712_320_496), plus.seconds);
+    try testing.expectEqual(@as(i64, 1_712_320_496), minus.seconds);
 
     var buffer: [64]u8 = undefined;
     var io: Io.Writer = .fixed(&buffer);
     try writeTimestamp(&io, plus);
-    try std.testing.expectEqualStrings("2024-04-05T12:34:56Z", io.buffered());
+    try testing.expectEqualStrings("2024-04-05T12:34:56Z", io.buffered());
 }
 
 test "a timestamp refuses what RFC 3339 cannot say" {
@@ -441,7 +454,7 @@ test "a timestamp refuses what RFC 3339 cannot say" {
         "2024-04-05T12:34:56.1234567890Z", // ten digits
         "2024-04-05 12:34:56Z", // a space
     }) |text| {
-        try std.testing.expectError(Error.InvalidTimestamp, parseTimestamp(text));
+        try testing.expectError(Error.InvalidTimestamp, parseTimestamp(text));
     }
 }
 
@@ -457,24 +470,24 @@ test "durations round-trip" {
 
     for (cases) |case| {
         const parsed = try parseDuration(case.text);
-        try std.testing.expectEqual(case.seconds, parsed.seconds);
-        try std.testing.expectEqual(case.nanos, parsed.nanos);
+        try testing.expectEqual(case.seconds, parsed.seconds);
+        try testing.expectEqual(case.nanos, parsed.nanos);
 
         var buffer: [64]u8 = undefined;
         var io: Io.Writer = .fixed(&buffer);
         try writeDuration(&io, parsed);
-        try std.testing.expectEqualStrings(case.text, io.buffered());
+        try testing.expectEqualStrings(case.text, io.buffered());
     }
 }
 
 test "a duration refuses mixed signs and bad strings" {
     var buffer: [64]u8 = undefined;
     var io: Io.Writer = .fixed(&buffer);
-    try std.testing.expectError(
+    try testing.expectError(
         Error.InvalidDuration,
         writeDuration(&io, .{ .seconds = 1, .nanos = -1 }),
     );
     for ([_][]const u8{ "3", "3.s", "3.5", "-", "315576000001s", "s" }) |text| {
-        try std.testing.expectError(Error.InvalidDuration, parseDuration(text));
+        try testing.expectError(Error.InvalidDuration, parseDuration(text));
     }
 }

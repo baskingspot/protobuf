@@ -27,6 +27,7 @@ pub const Error = wire.Error || Allocator.Error || error{
 };
 
 /// Options for `decode` and its variants.
+// ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
 pub const Options = struct {
     /// Reject bytes in a `string` field that are not valid UTF-8. Proto3 says
     /// a `string` is UTF-8, and a `bytes` field is never checked.

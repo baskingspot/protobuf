@@ -200,7 +200,7 @@ const Person = struct {
     pub const protobuf: pb.Descriptor(@This()) = .{ .id = pb.field(1) };
 
     id: u32 = 0,
-    unknown: pb.Unknown = .{},
+    unknown: pb.Unknown = .empty,
 };
 ```
 

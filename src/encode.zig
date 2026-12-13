@@ -13,6 +13,7 @@ const wire = @import("wire.zig");
 const Writer = @import("Writer.zig");
 
 /// Options for `encode`.
+// ast-grep-ignore: public-struct-field-default -- options bag: call sites override one knob
 pub const Options = struct {
     /// Write scalar fields that hold their type's zero value. Proto3 parsers
     /// read an absent field as its zero, so the default writes fewer bytes and

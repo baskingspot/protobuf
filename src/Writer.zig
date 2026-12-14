@@ -18,10 +18,10 @@ const mem = std.mem;
 const testing = std.testing;
 
 const wire = @import("wire.zig");
-const Tag = wire.Tag;
-const Scalar = wire.Scalar;
-const max_varint_len = wire.max_varint_len;
 const encodeVarint = wire.encodeVarint;
+const max_varint_len = wire.max_varint_len;
+const Scalar = wire.Scalar;
+const Tag = wire.Tag;
 const zigzagEncode = wire.zigzagEncode;
 
 /// Builds a protobuf-encoded message by writing to an Io.Writer.

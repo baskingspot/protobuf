@@ -71,12 +71,12 @@ protojson:
     mv test/data/json.txtar.tmp test/data/json.txtar
     echo "wrote test/data/json.txtar"
 
-[doc("Lint Zig, Nix, Markdown, the workflows, and this justfile: ziglint, zig fmt, nix fmt, oxfmt, actionlint, zizmor, and just --fmt")]
+[doc("Lint Zig, Nix, Markdown, the workflows, and this justfile: ziglint, ziglint fmt, nix fmt, oxfmt, actionlint, zizmor, and just --fmt")]
 [group("lint")]
 lint:
     ziglint
     baskingspot-lint src
-    zig fmt --check src test docs/examples bench build.zig build.zig.zon
+    ziglint fmt --check src test docs/examples bench build.zig build.zig.zon
     nix fmt -- --ci
     oxfmt --check README.md AGENTS.md docs/content docs/config.toml .github
     actionlint
@@ -86,7 +86,7 @@ lint:
 [doc("Format everything lint checks")]
 [group("lint")]
 fmt:
-    zig fmt src test docs/examples bench build.zig build.zig.zon
+    ziglint fmt src test docs/examples bench build.zig build.zig.zon
     nix fmt
     oxfmt README.md AGENTS.md docs/content docs/config.toml .github
     just --fmt

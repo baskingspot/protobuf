@@ -5,8 +5,9 @@
 //! the documentation.
 
 const std = @import("std");
-const stdx = @import("stdx");
+
 const pb = @import("protobuf");
+const stdx = @import("stdx");
 
 /// The six lines from the guide, verbatim.
 const fast: pb.json.Base64 = .{

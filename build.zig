@@ -1,6 +1,6 @@
 const std = @import("std");
 
-pub fn build(b: *std.Build) void {
+pub fn build(b: *std.Build) error{LazyDependencyNeeded}!void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
@@ -17,7 +17,7 @@ pub fn build(b: *std.Build) void {
     // testingx provides the test runner and the benchmark harness. It is lazy
     // because only the root build uses it, and the early return above means a
     // consumer never fetches it.
-    const testingx_dep = b.lazyDependency("testingx", .{ .target = target }) orelse return;
+    const testingx_dep = try b.dependencyLazy("testingx", .{ .target = target });
     const runner: std.Build.Step.Compile.TestRunner = .{
         .path = testingx_dep.path("src/runner.zig"),
         .mode = .simple,
@@ -33,7 +33,7 @@ pub fn build(b: *std.Build) void {
     // The base64 adapter the guide shows, run against stdx so the snippet in
     // the guide cannot drift away from stdx's API. stdx is a lazy dependency:
     // only this module and the root build ask for it.
-    if (b.lazyDependency("stdx", .{ .target = target })) |stdx_dep| {
+    if (b.dependencyLazy("stdx", .{ .target = target })) |stdx_dep| {
         const tests = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path("test/stdx_base64.zig"),
@@ -49,7 +49,7 @@ pub fn build(b: *std.Build) void {
         const run = b.addRunArtifact(tests);
         passthruArgs(b, run);
         test_step.dependOn(&run.step);
-    }
+    } else |err| return err;
 
     // The interop tests compare against bytes protoc wrote, kept under
     // test/data. They are their own modules so the package itself does not

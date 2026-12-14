@@ -25,15 +25,14 @@ const std = @import("std");
 const Io = std.Io;
 const testing = std.testing;
 
-const wire = @import("wire.zig");
-const FieldReader = @import("Reader.zig");
-const MessageWriter = @import("Writer.zig");
 const encode_mod = @import("encode.zig");
 const proto = @import("proto.zig");
+const FieldReader = @import("Reader.zig");
+const wire = @import("wire.zig");
+const MessageWriter = @import("Writer.zig");
 
 /// The options `encode` passes to the encoder.
 pub const Options = encode_mod.Options;
-
 /// Every error a frame can return.
 pub const Error = wire.Error;
 

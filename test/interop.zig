@@ -16,6 +16,8 @@ const testing = std.testing;
 const pb = @import("protobuf");
 const testingx = @import("testingx");
 
+const json_eql = @import("json_fixtures.zig");
+
 /// A case name is what JSON writes for the value, so it is the `.proto` name.
 const EnumKind = enum(i32) {
     UNKNOWN = 0,
@@ -189,7 +191,6 @@ const golden = fixtures.hex("interop/All.pb");
 /// over the same text-format messages that protoc turned into the binary
 /// fixtures. `just protojson` regenerates it.
 const json_fixtures = testingx.fixtures(@embedFile("data/json.txtar"));
-const json_eql = @import("json_fixtures.zig");
 
 fn sample() All {
     return .{

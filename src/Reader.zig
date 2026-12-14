@@ -5,19 +5,19 @@
 const std = @import("std");
 const Io = std.Io;
 const mem = std.mem;
+const Allocator = mem.Allocator;
 const meta = std.meta;
 const testing = std.testing;
 const unicode = std.unicode;
-const Allocator = mem.Allocator;
 
 const wire = @import("wire.zig");
-const Error = wire.Error;
-const Tag = wire.Tag;
-const Scalar = wire.Scalar;
-const Encoding = wire.Encoding;
 const decodeVarint = wire.decodeVarint;
-const zigzagDecode = wire.zigzagDecode;
+const Encoding = wire.Encoding;
+const Error = wire.Error;
 const readVarintFromIo = wire.readVarintFromIo;
+const Scalar = wire.Scalar;
+const Tag = wire.Tag;
+const zigzagDecode = wire.zigzagDecode;
 
 /// A protobuf field, tagged by wire type.
 pub const Field = union(enum) {

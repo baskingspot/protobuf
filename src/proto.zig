@@ -46,6 +46,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+
 const wire = @import("wire.zig");
 
 /// How a field's bytes are encoded. `auto` picks the obvious one for the Zig

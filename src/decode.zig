@@ -10,9 +10,9 @@
 //! going anywhere, and then the caller must keep the slice alive.
 
 const std = @import("std");
+const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 
 const proto = @import("proto.zig");
 const Reader = @import("Reader.zig");

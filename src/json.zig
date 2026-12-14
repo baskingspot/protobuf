@@ -37,14 +37,14 @@
 
 const std = @import("std");
 const Io = std.Io;
-const Allocator = std.mem.Allocator;
 const Scanner = std.json.Scanner;
+const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
+const decode_mod = @import("decode.zig");
+const encode_mod = @import("encode.zig");
 const proto = @import("proto.zig");
 const wire = @import("wire.zig");
-const encode_mod = @import("encode.zig");
-const decode_mod = @import("decode.zig");
 const wkt = @import("wkt.zig");
 
 /// Options for `encode`, `decode`, and `decodeLeaky`.

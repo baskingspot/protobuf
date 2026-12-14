@@ -75,6 +75,7 @@ protojson:
 [group("lint")]
 lint:
     ziglint
+    baskingspot-lint src
     zig fmt --check src test docs/examples bench build.zig build.zig.zon
     nix fmt -- --ci
     oxfmt --check README.md AGENTS.md docs/content docs/config.toml .github

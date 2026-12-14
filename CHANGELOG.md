@@ -5,6 +5,17 @@ All notable changes to protobuf are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `pb.FieldDescriptor` requires all four fields: a literal names `encoding`,
+  `@"packed"`, and `map` too. The `pb.field`, `pb.string`, `pb.bytes`,
+  `pb.sint`, `pb.fixed`, `pb.unpacked`, `pb.map`, and `pb.oneof` helpers spell
+  them out, so a table built from them is unchanged.
+- `pb.Unknown.records` is required; a field that has skipped nothing is now
+  `pb.Unknown.empty`: `unknown: pb.Unknown = .empty`.
+- `pb.delimited.Reader.started` is required; `pb.delimited.Reader.init` sets
+  it, so a reader built with `.init` is unchanged.
+
 ## [0.3.0] - 2026-12-10
 
 ### Fixed

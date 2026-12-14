@@ -491,7 +491,7 @@ test "unknown fields keep their wire value and write it back" {
         pub const protobuf: pb.Descriptor(@This()) = .{ .id = pb.field(1) };
 
         id: u32 = 0,
-        unknown: pb.Unknown = .{},
+        unknown: pb.Unknown = .empty,
     };
 
     const kept: Keeping = .{
@@ -538,7 +538,7 @@ test "a nested message that holds only unknown fields is still written" {
         pub const protobuf: pb.Descriptor(@This()) = .{ .n = pb.field(1) };
 
         n: u32 = 0,
-        unknown: pb.Unknown = .{},
+        unknown: pb.Unknown = .empty,
     };
 
     const Wrap = struct {
@@ -716,7 +716,7 @@ const Gather = struct {
     nums: []const u32 = &.{},
     leaves: []const Inner = &.{},
     tag: u32 = 0,
-    unknown: pb.Unknown = .{},
+    unknown: pb.Unknown = .empty,
 };
 
 const GatherHolder = struct {

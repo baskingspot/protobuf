@@ -23,6 +23,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const testing = std.testing;
 
 const wire = @import("wire.zig");
 const FieldReader = @import("Reader.zig");
@@ -67,11 +68,15 @@ pub const Reader = struct {
     io: *Io.Reader,
     /// The frame being read, or an empty one before the first `next`.
     frame: Frame,
-    started: bool = false,
+    started: bool,
 
     /// Read frames from `io`.
     pub fn init(io: *Io.Reader) Reader {
-        return .{ .io = io, .frame = .{ .reader = .{ .io = io, .remaining = 0 } } };
+        return .{
+            .io = io,
+            .frame = .{ .reader = .{ .io = io, .remaining = 0 } },
+            .started = false,
+        };
     }
 
     /// The next frame, or null when the stream ends exactly at a frame
@@ -177,7 +182,7 @@ test "a frame is a length and the message" {
     try writeBytes(&io, "hello");
     try writeBytes(&io, "");
     try writeBytes(&io, "x");
-    try std.testing.expectEqualSlices(
+    try testing.expectEqualSlices(
         u8,
         &[_]u8{ 5, 'h', 'e', 'l', 'l', 'o', 0, 1, 'x' },
         io.buffered(),
@@ -198,13 +203,13 @@ test "read frames back" {
         var buf: [16]u8 = undefined;
         const bytes = try frame.readAll(&buf);
         switch (seen) {
-            0 => try std.testing.expectEqualStrings("hello", bytes),
-            1 => try std.testing.expectEqualStrings("", bytes),
-            2 => try std.testing.expectEqualStrings("x", bytes),
+            0 => try testing.expectEqualStrings("hello", bytes),
+            1 => try testing.expectEqualStrings("", bytes),
+            2 => try testing.expectEqualStrings("x", bytes),
             else => return error.TooManyFrames,
         }
     }
-    try std.testing.expectEqual(@as(usize, 3), seen);
+    try testing.expectEqual(@as(usize, 3), seen);
 }
 
 test "frames carry fields the field reader understands" {
@@ -223,10 +228,10 @@ test "frames carry fields the field reader understands" {
     const frame = (try d.next()).?;
     const fields = frame.fields();
     const field = (try fields.next()).?;
-    try std.testing.expectEqual(@as(u32, 1), field.fieldNumber());
-    try std.testing.expectEqual(@as(u32, 150), field.expect(.varint).as(.u32));
-    try std.testing.expect((try fields.next()) == null);
-    try std.testing.expect((try d.next()) == null);
+    try testing.expectEqual(@as(u32, 1), field.fieldNumber());
+    try testing.expectEqual(@as(u32, 150), field.expect(.varint).as(.u32));
+    try testing.expect((try fields.next()) == null);
+    try testing.expect((try d.next()) == null);
 }
 
 test "an unread frame is skipped by the next call" {
@@ -241,14 +246,14 @@ test "an unread frame is skipped by the next call" {
     // Deliberately read nothing from the first frame.
     const frame = (try d.next()).?;
     var buf: [16]u8 = undefined;
-    try std.testing.expectEqualStrings("second", try frame.readAll(&buf));
+    try testing.expectEqualStrings("second", try frame.readAll(&buf));
 }
 
 test "a stream that ends mid-length is truncated" {
     const data = [_]u8{ 0x80, 0x80 };
     var in_io: Io.Reader = .fixed(&data);
     var d: Reader = .init(&in_io);
-    try std.testing.expectError(Error.Truncated, d.next());
+    try testing.expectError(Error.Truncated, d.next());
 }
 
 test "a frame with no payload behind it is truncated" {
@@ -257,7 +262,7 @@ test "a frame with no payload behind it is truncated" {
     var d: Reader = .init(&in_io);
     const frame = (try d.next()).?;
     var buf: [16]u8 = undefined;
-    try std.testing.expectError(Error.Truncated, frame.readAll(&buf));
+    try testing.expectError(Error.Truncated, frame.readAll(&buf));
 }
 
 test "a length longer than the buffer needs a reader that can copy" {
@@ -268,8 +273,8 @@ test "a length longer than the buffer needs a reader that can copy" {
     var in_io: Io.Reader = .fixed(io.buffered());
     var d: Reader = .init(&in_io);
     const frame = (try d.next()).?;
-    try std.testing.expectEqualStrings("hello", try frame.rest());
-    try std.testing.expect((try d.next()) == null);
+    try testing.expectEqualStrings("hello", try frame.rest());
+    try testing.expect((try d.next()) == null);
 }
 
 test "encodedSize matches what encode writes" {
@@ -286,5 +291,5 @@ test "encodedSize matches what encode writes" {
     var buffer: [64]u8 = undefined;
     var io: Io.Writer = .fixed(&buffer);
     try encode(Item, value, .{}, &io);
-    try std.testing.expectEqual(encodedSize(Item, value, .{}), io.buffered().len);
+    try testing.expectEqual(encodedSize(Item, value, .{}), io.buffered().len);
 }

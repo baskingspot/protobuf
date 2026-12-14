@@ -45,6 +45,7 @@
 //! hands. Build a lookup structure from the slice if you need one.
 
 const std = @import("std");
+const testing = std.testing;
 const wire = @import("wire.zig");
 
 /// How a field's bytes are encoded. `auto` picks the obvious one for the Zig
@@ -75,13 +76,13 @@ pub const FieldDescriptor = struct {
     /// so `pb.oneof()` leaves this at zero.
     number: u32,
     /// How the bytes are encoded; `.auto` lets the Zig type decide.
-    encoding: Encoding = .auto,
+    encoding: Encoding,
     /// Packed repeated encoding, the `.proto` option. `null` means packed for a
     /// numeric field and per element otherwise, which is what proto3 does.
     /// The name is quoted because `packed` is a Zig keyword.
-    @"packed": ?bool = null,
+    @"packed": ?bool,
     /// A repeated entry message that JSON writes as an object: `pb.map(n)`.
-    map: bool = false,
+    map: bool,
 };
 
 /// A field whose Zig type says everything: `int32` for an `i32`, `uint32` for
@@ -89,33 +90,33 @@ pub const FieldDescriptor = struct {
 /// from the shape. A `[]const u8` is not enough: say `pb.string` or
 /// `pb.bytes`.
 pub fn field(number: u32) FieldDescriptor {
-    return .{ .number = number };
+    return .{ .number = number, .encoding = .auto, .@"packed" = null, .map = false };
 }
 
 /// A `[]const u8` checked as UTF-8 on decode.
 pub fn string(number: u32) FieldDescriptor {
-    return .{ .number = number, .encoding = .string };
+    return .{ .number = number, .encoding = .string, .@"packed" = null, .map = false };
 }
 
 /// A `[]const u8` that is raw bytes.
 pub fn bytes(number: u32) FieldDescriptor {
-    return .{ .number = number, .encoding = .bytes };
+    return .{ .number = number, .encoding = .bytes, .@"packed" = null, .map = false };
 }
 
 /// An `i32` or `i64` written as a zigzag varint: `sint32`, `sint64`.
 pub fn sint(number: u32) FieldDescriptor {
-    return .{ .number = number, .encoding = .sint };
+    return .{ .number = number, .encoding = .sint, .@"packed" = null, .map = false };
 }
 
 /// An `i32`, `i64`, `u32`, or `u64` written at fixed width: `fixed32`,
 /// `sfixed32`, `fixed64`, `sfixed64`.
 pub fn fixed(number: u32) FieldDescriptor {
-    return .{ .number = number, .encoding = .fixed };
+    return .{ .number = number, .encoding = .fixed, .@"packed" = null, .map = false };
 }
 
 /// A repeated numeric field written one element per tag, as proto2 does.
 pub fn unpacked(number: u32) FieldDescriptor {
-    return .{ .number = number, .@"packed" = false };
+    return .{ .number = number, .encoding = .auto, .@"packed" = false, .map = false };
 }
 
 /// A `map<K, V>` field. On the wire a map is a repeated entry message with the
@@ -137,7 +138,7 @@ pub fn unpacked(number: u32) FieldDescriptor {
 ///
 /// A key is a string, an integer, or a bool. A value is any singular field.
 pub fn map(number: u32) FieldDescriptor {
-    return .{ .number = number, .map = true };
+    return .{ .number = number, .encoding = .auto, .@"packed" = null, .map = true };
 }
 
 /// A oneof: one field of the message is set at a time, and each case has its
@@ -167,7 +168,7 @@ pub fn map(number: u32) FieldDescriptor {
 /// the last case on the wire wins. A case that is set is written even when its
 /// value is the type's zero.
 pub fn oneof() FieldDescriptor {
-    return .{ .number = 0, .encoding = .oneof };
+    return .{ .number = 0, .encoding = .oneof, .@"packed" = null, .map = false };
 }
 
 /// The case table for the oneof union `U`: one `FieldDescriptor` per case,
@@ -191,7 +192,7 @@ pub fn Variants(comptime U: type) type {
 /// const Person = struct {
 ///     pub const protobuf: Descriptor(@This()) = .{ .id = field(1) };
 ///     id: u32 = 0,
-///     unknown: Unknown = .{},
+///     unknown: Unknown = .empty,
 /// };
 /// ```
 ///
@@ -205,7 +206,10 @@ pub fn Variants(comptime U: type) type {
 /// `decodeBorrowed`.
 pub const Unknown = struct {
     /// The fields that had no entry in the message's table.
-    records: []const Record = &.{},
+    records: []const Record,
+
+    /// No records: an `Unknown` field that has not skipped anything yet.
+    pub const empty: Unknown = .{ .records = &.{} };
 
     /// One unknown field: its number, and its value as it arrived.
     pub const Record = union(enum) {
@@ -838,7 +842,7 @@ test "field table" {
     };
 
     const fields = comptime info(Person).fields;
-    try std.testing.expectEqual(8, fields.len);
+    try testing.expectEqual(8, fields.len);
 
     // A helper and a literal say the same thing.
     const Helper = struct {
@@ -847,26 +851,26 @@ test "field table" {
         b: i32 = 0,
     };
     const helper_fields = comptime info(Helper).fields;
-    try std.testing.expectEqual(@as(u32, 3), helper_fields[0].number);
-    try std.testing.expectEqual(wire.Scalar.sint32, helper_fields[0].elem.scalar);
-    try std.testing.expectEqual(helper_fields[0].number, helper_fields[1].number - 1);
-    try std.testing.expectEqual(helper_fields[0].elem.scalar, helper_fields[1].elem.scalar);
+    try testing.expectEqual(@as(u32, 3), helper_fields[0].number);
+    try testing.expectEqual(wire.Scalar.sint32, helper_fields[0].elem.scalar);
+    try testing.expectEqual(helper_fields[0].number, helper_fields[1].number - 1);
+    try testing.expectEqual(helper_fields[0].elem.scalar, helper_fields[1].elem.scalar);
 
     // Declaration order is encode order, and the numbers are the table's, not
     // the position's.
-    try std.testing.expectEqualStrings("name", fields[0].name);
-    try std.testing.expectEqual(2, fields[0].number);
-    try std.testing.expectEqualStrings("id", fields[1].name);
-    try std.testing.expectEqual(1, fields[1].number);
+    try testing.expectEqualStrings("name", fields[0].name);
+    try testing.expectEqual(2, fields[0].number);
+    try testing.expectEqualStrings("id", fields[1].name);
+    try testing.expectEqual(1, fields[1].number);
 
-    try std.testing.expectEqual(wire.Scalar.sint32, fields[2].elem.scalar);
-    try std.testing.expect(fields[3].repeated);
-    try std.testing.expect(std.meta.activeTag(fields[3].elem) == .string);
-    try std.testing.expect(std.meta.activeTag(fields[4].elem) == .message);
-    try std.testing.expect(std.meta.activeTag(fields[5].elem) == .bytes);
-    try std.testing.expect(fields[6].optional);
-    try std.testing.expect(!fields[6].repeated);
-    try std.testing.expect(fields[7].repeated);
-    try std.testing.expect(!fields[7].is_packed);
-    try std.testing.expectEqual(wire.WireType.varint, fields[7].wireType());
+    try testing.expectEqual(wire.Scalar.sint32, fields[2].elem.scalar);
+    try testing.expect(fields[3].repeated);
+    try testing.expect(std.meta.activeTag(fields[3].elem) == .string);
+    try testing.expect(std.meta.activeTag(fields[4].elem) == .message);
+    try testing.expect(std.meta.activeTag(fields[5].elem) == .bytes);
+    try testing.expect(fields[6].optional);
+    try testing.expect(!fields[6].repeated);
+    try testing.expect(fields[7].repeated);
+    try testing.expect(!fields[7].is_packed);
+    try testing.expectEqual(wire.WireType.varint, fields[7].wireType());
 }

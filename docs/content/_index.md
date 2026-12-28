@@ -32,7 +32,7 @@ links the API declarations and their contracts.
 zig fetch --save https://baskingspot.dev/protobuf/v0.3.0.tar.gz
 ```
 
-The package builds with Zig 0.17. Its pre-1.0 API is unstable.
+The package's pre-1.0 API is unstable. The package builds with Zig 0.17.
 
 ## Import it
 

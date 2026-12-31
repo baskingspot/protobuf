@@ -20,6 +20,9 @@ const Tag = wire.Tag;
 const zigzagDecode = wire.zigzagDecode;
 
 /// A protobuf field, tagged by wire type.
+///
+/// A `Field` must not outlive the `Reader` that produced it. Its `len` arm
+/// holds a pointer to that `Reader`.
 pub const Field = union(enum) {
     varint: Varint,
     fixed64: Fixed64,
@@ -122,6 +125,10 @@ pub const Field = union(enum) {
     };
 
     /// Length-delimited field payload.
+    ///
+    /// A `Field.Len` must not outlive the `Reader` that produced it. `parent`
+    /// points to that `Reader`. Methods such as `data` and `bytes` use it to
+    /// decrement the reader's `remaining` count.
     pub const Len = struct {
         /// The field number from the tag.
         field_number: u32,
@@ -129,7 +136,8 @@ pub const Field = union(enum) {
         length: usize,
         /// The stream the payload will be read from.
         io: *Io.Reader,
-        /// The enclosing message, when this field is nested.
+        /// The `Reader` that produced this field. The `Field` must not
+        /// outlive this reader.
         parent: ?*Reader = null,
 
         /// Read as UTF-8 string into the provided buffer. The returned slice

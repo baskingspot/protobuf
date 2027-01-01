@@ -12,6 +12,7 @@
 //! schema feels like through this layer.
 
 const std = @import("std");
+const Io = std.Io;
 const testing = std.testing;
 const pb = @import("protobuf");
 const testingx = @import("testingx");
@@ -214,7 +215,7 @@ test "re-encode a RangeResponse byte for byte" {
     var parsed = try pb.decodeFromSlice(RangeResponse, testing.allocator, range_golden, .{});
     defer parsed.deinit();
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(RangeResponse, parsed.value, .{}, &out.writer);
 
@@ -236,7 +237,7 @@ test "encode a RangeRequest the way protoc does" {
 
     const golden = fixtures.hex("etcd/RangeRequest.pb");
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(RangeRequest, request, .{}, &out.writer);
     try testing.expectEqualSlices(u8, golden, out.written());
@@ -274,7 +275,7 @@ test "re-encode a WatchResponse byte for byte" {
     var parsed = try pb.decodeFromSlice(WatchResponse, testing.allocator, watch_golden, .{});
     defer parsed.deinit();
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(WatchResponse, parsed.value, .{}, &out.writer);
 
@@ -343,7 +344,7 @@ test "an Unknown field keeps what the schema does not have" {
 
     // Encoding writes them back after the fields the schema knows, which is a
     // different order and the same message.
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(Keeping, parsed.value, .{}, &out.writer);
     try testing.expectEqualSlices(
@@ -374,13 +375,13 @@ test "the JSON fixture decodes to the bytes protoc wrote" {
     );
     defer parsed.deinit();
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(RangeRequest, parsed.value, .{}, &out.writer);
     try testing.expectEqualSlices(u8, fixtures.hex("etcd/RangeRequest.pb"), out.written());
 
     // And the JSON this layer writes says the same thing as the reference's.
-    var json: std.Io.Writer.Allocating = .init(testing.allocator);
+    var json: Io.Writer.Allocating = .init(testing.allocator);
     defer json.deinit();
     try pb.json.encode(RangeRequest, parsed.value, .{}, &json.writer);
     try json_eql.expectSame(json_fixtures.get("etcd/RangeRequest.json"), json.written());

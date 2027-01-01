@@ -36,9 +36,12 @@
 //! error, never a truncation).
 
 const std = @import("std");
+const ascii = std.ascii;
 const Io = std.Io;
 const Scanner = std.json.Scanner;
-const Allocator = std.mem.Allocator;
+const math = std.math;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const testing = std.testing;
 
 const decode_mod = @import("decode.zig");
@@ -180,7 +183,7 @@ fn jsonName(comptime name: []const u8) []const u8 {
                 upper = true;
                 continue;
             }
-            buf[len] = if (upper) std.ascii.toUpper(c) else c;
+            buf[len] = if (upper) ascii.toUpper(c) else c;
             len += 1;
             upper = false;
         }
@@ -192,8 +195,8 @@ fn jsonName(comptime name: []const u8) []const u8 {
 /// Whether `name` is how a field named `proto_name` is spelled in JSON. Both
 /// spellings are always accepted: `use_proto_names` only affects output.
 fn matches(comptime proto_name: []const u8, name: []const u8) bool {
-    return std.mem.eql(u8, proto_name, name) or
-        std.mem.eql(u8, comptime jsonName(proto_name), name);
+    return mem.eql(u8, proto_name, name) or
+        mem.eql(u8, comptime jsonName(proto_name), name);
 }
 
 /// Two fields whose JSON names collide would make one of them unreachable:
@@ -204,7 +207,7 @@ fn assertDistinctNames(comptime T: type) void {
         const fields = proto.info(T).fields;
         for (fields, 0..) |a, i| {
             for (fields[i + 1 ..]) |b| {
-                if (std.mem.eql(u8, jsonName(a.name), jsonName(b.name))) {
+                if (mem.eql(u8, jsonName(a.name), jsonName(b.name))) {
                     @compileError(@typeName(T) ++ "." ++ a.name ++ " and " ++ b.name ++
                         " both answer to the JSON name " ++ jsonName(a.name));
                 }
@@ -217,7 +220,7 @@ fn assertDistinctNames(comptime T: type) void {
                         // its own siblings.
                         for (fields) |other| {
                             if (other.number != 0 and
-                                std.mem.eql(u8, jsonName(c.name), jsonName(other.name)))
+                                mem.eql(u8, jsonName(c.name), jsonName(other.name)))
                             {
                                 @compileError(@typeName(U) ++ "." ++ c.name ++
                                     " and " ++ @typeName(T) ++ "." ++ other.name ++
@@ -225,7 +228,7 @@ fn assertDistinctNames(comptime T: type) void {
                             }
                         }
                         for (cases[ci + 1 ..]) |d| {
-                            if (std.mem.eql(u8, jsonName(c.name), jsonName(d.name))) {
+                            if (mem.eql(u8, jsonName(c.name), jsonName(d.name))) {
                                 @compileError(@typeName(U) ++ "." ++ c.name ++ " and " ++ d.name ++
                                     " both answer to the JSON name " ++ jsonName(c.name));
                             }
@@ -262,15 +265,15 @@ const Encoder = struct {
     /// One field, unless it has nothing to say: an absent optional, an empty
     /// repeated field, or a default value in a field with no presence.
     fn field(e: *Encoder, comptime f: proto.Field, v: f.type, first: *bool) !void {
-        if (comptime f.optional) {
+        if (f.optional) {
             const present = v orelse return;
             try e.key(f.name, first);
             return e.value(f.elem, present);
         }
-        if (comptime f.repeated) {
+        if (f.repeated) {
             if (v.len == 0) return;
             try e.key(f.name, first);
-            if (comptime f.is_map) return e.map(f, v);
+            if (f.is_map) return e.map(f, v);
             return e.array(f, v);
         }
         if (!encode_mod.isDefault(v)) {
@@ -373,8 +376,8 @@ const Encoder = struct {
     }
 
     fn float(e: *Encoder, comptime F: type, v: F) !void {
-        if (std.math.isNan(v)) return e.string("NaN");
-        if (std.math.isInf(v)) return e.string(if (v > 0) "Infinity" else "-Infinity");
+        if (math.isNan(v)) return e.string("NaN");
+        if (math.isInf(v)) return e.string(if (v > 0) "Infinity" else "-Infinity");
         // `{d}` writes a plain decimal, which turns 1e300 into 301 digits.
         // Past the range where a reader expects digits, ask for the exponent.
         const magnitude = @abs(v);
@@ -427,7 +430,7 @@ const Encoder = struct {
 
     /// A wrapper holds its value bare, with no object around it.
     fn wrapper(e: *Encoder, T: type, V: type, v: V) !void {
-        if (comptime V == []const u8) {
+        if (V == []const u8) {
             if (comptime wkt.isBytesWrapper(T)) return e.base64(v);
             return e.string(v);
         }
@@ -453,7 +456,7 @@ const Encoder = struct {
                     upper = true;
                     continue;
                 }
-                try e.io.writeByte(if (upper) std.ascii.toUpper(c) else c);
+                try e.io.writeByte(if (upper) ascii.toUpper(c) else c);
                 upper = false;
             }
         }
@@ -523,11 +526,11 @@ const Decoder = struct {
             _ = try d.next();
             return;
         }
-        if (comptime f.repeated) {
-            if (comptime f.is_map) return d.readMap(f, dst);
+        if (f.repeated) {
+            if (f.is_map) return d.readMap(f, dst);
             return d.readArray(f, dst);
         }
-        if (comptime f.optional) {
+        if (f.optional) {
             const E = @typeInfo(f.type).optional.child;
             dst.* = try d.element(E, f.elem);
             return;
@@ -570,9 +573,9 @@ const Decoder = struct {
         return switch (k.elem) {
             .string => try d.gpa.dupe(u8, text),
             .scalar => |s| switch (s) {
-                .bool => if (std.mem.eql(u8, text, "true"))
+                .bool => if (mem.eql(u8, text, "true"))
                     true
-                else if (std.mem.eql(u8, text, "false"))
+                else if (mem.eql(u8, text, "false"))
                     false
                 else
                     return error.InvalidValue,
@@ -625,8 +628,8 @@ const Decoder = struct {
         defer d.freeToken(tok);
 
         const text: []const u8 = switch (tok) {
-            .true => if (comptime E == bool) return true else return error.UnexpectedToken,
-            .false => if (comptime E == bool) return false else return error.UnexpectedToken,
+            .true => if (E == bool) return true else return error.UnexpectedToken,
+            .false => if (E == bool) return false else return error.UnexpectedToken,
             .number, .allocated_number, .string, .allocated_string => |t| t,
             else => return error.UnexpectedToken,
         };
@@ -651,7 +654,7 @@ const Decoder = struct {
             },
             .string, .allocated_string => |text| {
                 inline for (@typeInfo(E).@"enum".field_names) |member| {
-                    if (std.mem.eql(u8, member, text)) return @field(E, member);
+                    if (mem.eql(u8, member, text)) return @field(E, member);
                 }
                 return error.UnknownEnumTag;
             },
@@ -734,7 +737,7 @@ const Decoder = struct {
         errdefer list.deinit(d.gpa);
         var rest = text;
         while (rest.len != 0) {
-            const comma = std.mem.findScalar(u8, rest, ',') orelse rest.len;
+            const comma = mem.findScalar(u8, rest, ',') orelse rest.len;
             try list.append(d.gpa, try snakeCase(d.gpa, rest[0..comma]));
             rest = if (comma == rest.len) "" else rest[comma + 1 ..];
         }
@@ -791,9 +794,9 @@ const Decoder = struct {
 };
 
 fn parseFloatText(comptime E: type, text: []const u8) Error!E {
-    if (std.mem.eql(u8, text, "NaN")) return std.math.nan(E);
-    if (std.mem.eql(u8, text, "Infinity")) return std.math.inf(E);
-    if (std.mem.eql(u8, text, "-Infinity")) return -std.math.inf(E);
+    if (mem.eql(u8, text, "NaN")) return math.nan(E);
+    if (mem.eql(u8, text, "Infinity")) return math.inf(E);
+    if (mem.eql(u8, text, "-Infinity")) return -math.inf(E);
     return std.fmt.parseFloat(E, text) catch error.InvalidValue;
 }
 
@@ -810,7 +813,7 @@ fn decodeBase64(gpa: Allocator, text: []const u8, codec: Base64) Error![]const u
 
     var source = text;
     if (!isCanonicalBase64(text)) {
-        const padded = try gpa.alloc(u8, std.mem.alignForward(usize, text.len, 4));
+        const padded = try gpa.alloc(u8, mem.alignForward(usize, text.len, 4));
         owned = padded;
         for (text, 0..) |c, i| {
             padded[i] = switch (c) {
@@ -838,7 +841,7 @@ fn decodeBase64(gpa: Allocator, text: []const u8, codec: Base64) Error![]const u
 /// the standard alphabet.
 fn isCanonicalBase64(text: []const u8) bool {
     if (text.len % 4 != 0) return false;
-    const body = std.mem.trimEnd(u8, text, "=");
+    const body = mem.trimEnd(u8, text, "=");
     if (text.len - body.len > 2) return false;
     for (body) |c| {
         if (c == '-' or c == '_' or c == '=') return false;
@@ -851,15 +854,15 @@ fn isCanonicalBase64(text: []const u8) bool {
 fn snakeCase(gpa: Allocator, path: []const u8) Error![]const u8 {
     var extra: usize = 0;
     for (path) |c| {
-        if (std.ascii.isUpper(c)) extra += 1;
+        if (ascii.isUpper(c)) extra += 1;
     }
     const out = try gpa.alloc(u8, path.len + extra);
     var len: usize = 0;
     for (path) |c| {
-        if (std.ascii.isUpper(c)) {
+        if (ascii.isUpper(c)) {
             out[len] = '_';
             len += 1;
-            out[len] = std.ascii.toLower(c);
+            out[len] = ascii.toLower(c);
         } else {
             out[len] = c;
         }
@@ -1124,12 +1127,12 @@ test "null leaves a field alone and unknown keys are refused" {
 test "floats that JSON cannot say are strings" {
     var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try encode(test_Msg, .{ .flt = std.math.nan(f64) }, .{}, &out.writer);
+    try encode(test_Msg, .{ .flt = math.nan(f64) }, .{}, &out.writer);
     try testing.expectEqualStrings("{\"flt\":\"NaN\"}", out.written());
 
     var parsed = try decode(test_Msg, "{\"flt\":\"-Infinity\"}", .{}, testing.allocator);
     defer parsed.deinit();
-    try testing.expect(std.math.isInf(parsed.value.flt));
+    try testing.expect(math.isInf(parsed.value.flt));
     try testing.expect(parsed.value.flt < 0);
 }
 

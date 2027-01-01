@@ -1,6 +1,7 @@
 const std = @import("std");
+const Build = std.Build;
 
-pub fn build(b: *std.Build) error{LazyDependencyNeeded}!void {
+pub fn build(b: *Build) error{LazyDependencyNeeded}!void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
@@ -18,7 +19,7 @@ pub fn build(b: *std.Build) error{LazyDependencyNeeded}!void {
     // because only the root build uses it, and the early return above means a
     // consumer never fetches it.
     const testingx_dep = try b.dependencyLazy("testingx", .{ .target = target });
-    const runner: std.Build.Step.Compile.TestRunner = .{
+    const runner: Build.Step.Compile.TestRunner = .{
         .path = testingx_dep.path("src/runner.zig"),
         .mode = .simple,
     };
@@ -101,8 +102,8 @@ pub fn build(b: *std.Build) error{LazyDependencyNeeded}!void {
 
 /// `b.args` (removed in Zig 0.17) and `Run.addPassthruArgs` are the same
 /// feature on either side of the split. Probe the build API, not the version.
-fn passthruArgs(b: *std.Build, run: *std.Build.Step.Run) void {
-    if (comptime @hasDecl(std.Build.Step.Run, "addPassthruArgs")) {
+fn passthruArgs(b: *Build, run: *Build.Step.Run) void {
+    if (@hasDecl(Build.Step.Run, "addPassthruArgs")) {
         run.addPassthruArgs();
     } else if (b.args) |args| {
         run.addArgs(args);

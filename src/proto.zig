@@ -45,6 +45,7 @@
 //! hands. Build a lookup structure from the slice if you need one.
 
 const std = @import("std");
+const fmt = std.fmt;
 const testing = std.testing;
 
 const wire = @import("wire.zig");
@@ -427,7 +428,7 @@ pub fn info(comptime T: type) Info {
             for (present[i + 1 ..]) |other| {
                 if (f.number == other.number) {
                     @compileError(@typeName(T) ++ "." ++ f.name ++ " and " ++ other.name ++
-                        " both claim field number " ++ std.fmt.comptimePrint("{d}", .{f.number}));
+                        " both claim field number " ++ fmt.comptimePrint("{d}", .{f.number}));
                 }
             }
         }
@@ -536,7 +537,7 @@ pub fn mapFields(comptime E: type) struct { key: Field, value: Field } {
         for (fields) |f| {
             if (f.number == 1) key = f else if (f.number == 2) value = f else {
                 @compileError(@typeName(E) ++ "." ++ f.name ++
-                    " is field " ++ std.fmt.comptimePrint("{d}", .{f.number}) ++
+                    " is field " ++ fmt.comptimePrint("{d}", .{f.number}) ++
                     ", and a map entry holds only a key at 1 and a value at 2");
             }
         }
@@ -606,7 +607,7 @@ pub fn variants(comptime U: type) Info {
             for (fields[i + 1 ..]) |other| {
                 if (f.number == other.number) {
                     @compileError(@typeName(U) ++ "." ++ f.name ++ " and " ++ other.name ++
-                        " both claim field number " ++ std.fmt.comptimePrint("{d}", .{f.number}));
+                        " both claim field number " ++ fmt.comptimePrint("{d}", .{f.number}));
                 }
             }
         }
@@ -741,7 +742,7 @@ fn resolve(comptime E: type, comptime where: []const u8, comptime encoding: Enco
             break :blk switch (f.bits) {
                 32 => .{ .scalar = .float },
                 64 => .{ .scalar = .double },
-                else => @compileError(where ++ " is f" ++ std.fmt.comptimePrint("{d}", .{f.bits}) ++
+                else => @compileError(where ++ " is f" ++ fmt.comptimePrint("{d}", .{f.bits}) ++
                     ", and protobuf has only float and double"),
             };
         },
@@ -768,7 +769,7 @@ fn resolve(comptime E: type, comptime where: []const u8, comptime encoding: Enco
                     .fixed => .fixed64,
                     else => @compileError(badEncoding(where, encoding)),
                 },
-                else => @compileError(where ++ " is " ++ std.fmt.comptimePrint("{d}", .{i.bits}) ++
+                else => @compileError(where ++ " is " ++ fmt.comptimePrint("{d}", .{i.bits}) ++
                     "-bit, and protobuf has only 32-bit and 64-bit integers"),
             };
             break :blk .{ .scalar = scalar };

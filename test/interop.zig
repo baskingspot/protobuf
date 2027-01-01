@@ -11,6 +11,7 @@
 //! message is checked against the reference implementation too.
 
 const std = @import("std");
+const Io = std.Io;
 const testing = std.testing;
 
 const pb = @import("protobuf");
@@ -228,7 +229,7 @@ fn sample() All {
 }
 
 test "encode matches protoc" {
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(All, sample(), .{}, &out.writer);
 
@@ -281,7 +282,7 @@ test "re-encode what protoc wrote" {
     var parsed = try pb.decodeFromSlice(All, testing.allocator, golden, .{});
     defer parsed.deinit();
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(All, parsed.value, .{}, &out.writer);
     try testing.expectEqualSlices(u8, golden, out.written());
@@ -300,7 +301,7 @@ test "a map entry decodes, and its zero value is not written back" {
     try testing.expectEqualStrings("c", parsed.value.attrs[0].key);
     try testing.expectEqual(0, parsed.value.attrs[0].value);
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(All, parsed.value, .{}, &out.writer);
     try testing.expectEqualSlices(u8, &.{ 0xca, 0x01, 0x03, 0x0a, 0x01, 'c' }, out.written());
@@ -355,7 +356,7 @@ test "editions change the encoding policy, not the wire" {
 
     // Every editions choice here has a table entry that says the same thing,
     // so re-encoding reproduces protoc's bytes exactly.
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(Editions, parsed.value, .{}, &out.writer);
     try testing.expectEqualSlices(u8, &from_protoc, out.written());
@@ -375,7 +376,7 @@ test "a group is not a field this reader can parse" {
 }
 
 test "decode from a reader copies instead of borrowing" {
-    var io: std.Io.Reader = .fixed(golden);
+    var io: Io.Reader = .fixed(golden);
 
     var parsed = try pb.decode(All, testing.allocator, &io, .{});
     defer parsed.deinit();
@@ -407,7 +408,7 @@ test "decodeBorrowed borrows strings and nested messages, allocating nothing" {
         inner: Inner = .{},
     };
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(Flat, .{ .text = "hi", .inner = .{ .n = 7, .label = "in" } }, .{}, &out.writer);
     const bytes = out.written();
@@ -505,7 +506,7 @@ test "unknown fields keep their wire value and write it back" {
         } },
     };
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(Keeping, kept, .{}, &out.writer);
 
@@ -552,7 +553,7 @@ test "a nested message that holds only unknown fields is still written" {
         .unknown = .{ .records = &.{.{ .varint = .{ .number = 9, .value = 42 } }} },
     } };
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(Wrap, value, .{}, &out.writer);
     try testing.expectEqualSlices(u8, &[_]u8{ 0x0a, 0x02, 0x48, 0x2a }, out.written());
@@ -562,7 +563,7 @@ test "a oneof matches protoc" {
     const choice: Choice = .{ .before = 11, .pick = .{ .name = "picked" }, .after = 22 };
     const protoc_wrote = fixtures.hex("interop/Choice.pb");
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(Choice, choice, .{}, &out.writer);
     try testing.expectEqualSlices(u8, protoc_wrote, out.written());
@@ -582,7 +583,7 @@ test "a oneof case set to zero is still written" {
     );
     try testing.expectEqual(@as(usize, 0), pb.encodedSize(Choice, .{}, .{}));
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(Choice, .{ .pick = .{ .number = 0 } }, .{}, &out.writer);
     try testing.expectEqualSlices(u8, &[_]u8{ 0x10, 0x00 }, out.written());
@@ -617,14 +618,14 @@ test "an unknown number inside a oneof is not a case" {
 fn expectSameJson(comptime T: type, comptime name: []const u8, value: T) !void {
     const reference = json_fixtures.get(name);
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.json.encode(T, value, .{}, &out.writer);
     try json_eql.expectSame(reference, out.written());
 
     var parsed = try pb.json.decode(T, reference, .{}, testing.allocator);
     defer parsed.deinit();
-    var again: std.Io.Writer.Allocating = .init(testing.allocator);
+    var again: Io.Writer.Allocating = .init(testing.allocator);
     defer again.deinit();
     try pb.json.encode(T, parsed.value, .{}, &again.writer);
     try json_eql.expectSame(reference, again.written());
@@ -666,7 +667,7 @@ test "the JSON fixture and the protoc fixture are the same message" {
     );
     defer parsed.deinit();
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(When, parsed.value, .{}, &out.writer);
     try testing.expectEqualSlices(u8, bytes, out.written());
@@ -682,14 +683,14 @@ test "a map is a JSON object and an entry list on the wire" {
     };
 
     // The wire form is what protoc wrote for the same message.
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try pb.encode(Maps, maps, .{}, &out.writer);
     try testing.expectEqualSlices(u8, fixtures.hex("interop/Maps.pb"), out.written());
 
     // An integer key is a member name in quotes, and a message value is an
     // object.
-    var json: std.Io.Writer.Allocating = .init(testing.allocator);
+    var json: Io.Writer.Allocating = .init(testing.allocator);
     defer json.deinit();
     try pb.json.encode(Maps, maps, .{}, &json.writer);
     try testing.expectEqualStrings(
@@ -766,7 +767,7 @@ test "a field of n records allocates in proportion to n" {
         record.* = .{ .varint = .{ .number = 9, .value = i } };
     }
 
-    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     const source: Gather = .{ .leaves = leaves, .unknown = .{ .records = records } };
     try pb.encode(Gather, source, .{}, &out.writer);

@@ -105,12 +105,12 @@ fn unknownFields(sink: anytype, comptime T: type, value: T) !void {
 }
 
 fn emit(sink: anytype, comptime f: proto.Field, value: f.type, options: Options) !void {
-    if (comptime f.elem == .oneof) return oneof(sink, f, value, options);
-    if (comptime f.optional) {
+    if (f.elem == .oneof) return oneof(sink, f, value, options);
+    if (f.optional) {
         if (value) |present| try single(sink, f, present, options);
         return;
     }
-    if (comptime f.repeated) return repeated(sink, f, value, options);
+    if (f.repeated) return repeated(sink, f, value, options);
     if (!options.write_defaults and isDefault(value)) return;
     return single(sink, f, value, options);
 }
@@ -146,7 +146,7 @@ fn repeated(
     values: []const proto.ElemType(f.elem),
     options: Options,
 ) !void {
-    if (comptime !f.is_packed) {
+    if (!f.is_packed) {
         for (values) |element| try single(sink, f, element, options);
         return;
     }

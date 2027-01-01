@@ -209,10 +209,10 @@ fn readMessage(ctx: *Ctx, r: *Reader, comptime T: type, dst: *T) Error!void {
 
     var pending: Pending(T) = undefined;
     inline for (0..fields.len + 1) |i| {
-        if (comptime @TypeOf(pending[i]) != void) pending[i] = null;
+        if (@TypeOf(pending[i]) != void) pending[i] = null;
     }
     errdefer inline for (0..fields.len + 1) |i| {
-        if (comptime @TypeOf(pending[i]) != void) {
+        if (@TypeOf(pending[i]) != void) {
             if (pending[i]) |*list| list.deinit(ctx.gpa);
         }
     };
@@ -328,7 +328,7 @@ fn readOneof(
 /// One case's payload, read on its own. A case carries no presence of its own,
 /// so the value is built and then married to the tag.
 fn variantValue(ctx: *Ctx, comptime v: proto.Field, field: Field) Error!v.type {
-    if (comptime v.elem == .message) {
+    if (v.elem == .message) {
         const M = v.elem.message;
         var nested = try field.expect(.len).message();
         var value: M = proto.init(M);
@@ -353,15 +353,15 @@ fn readField(
     const packed_arrival = f.repeated and field.wireType() == .len and expected != .len;
     if (field.wireType() != expected and !packed_arrival) return false;
 
-    if (comptime f.repeated) {
+    if (f.repeated) {
         try readRepeated(ctx, T, f, dst, pending, field);
         return true;
     }
 
-    if (comptime f.elem == .message) {
+    if (f.elem == .message) {
         const M = f.elem.message;
         var nested = try field.expect(.len).message();
-        if (comptime f.optional) {
+        if (f.optional) {
             if (@field(dst, f.name) == null) @field(dst, f.name) = proto.init(M);
             if (@field(dst, f.name)) |*present| try readMessage(ctx, &nested, M, present);
         } else {
@@ -420,9 +420,9 @@ fn readRepeated(
         .scalar, .@"enum" => true,
         else => false,
     };
-    if (comptime f.elem == .message) {
+    if (f.elem == .message) {
         try appendMessage(ctx, E, list, field);
-    } else if (comptime numeric) {
+    } else if (numeric) {
         if (field.wireType() == .len and proto.elemWireType(f.elem) != .len) {
             try appendPacked(ctx, E, f, list, field);
         } else {

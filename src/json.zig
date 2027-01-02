@@ -42,6 +42,7 @@ const Scanner = std.json.Scanner;
 const math = std.math;
 const mem = std.mem;
 const Allocator = mem.Allocator;
+const simd = std.simd;
 const testing = std.testing;
 
 const decode_mod = @import("decode.zig");
@@ -59,10 +60,8 @@ pub const Options = struct {
     /// Accept an object key that no field claims instead of failing with
     /// `error.UnknownField`. The value behind it is skipped.
     ignore_unknown_fields: bool = false,
-    /// The base64 codec for `bytes` fields. The default is std's, which is
-    /// scalar: about 60 MB/s on an M-series core. A caller with large
-    /// payloads passes a vectorized codec; `Base64` has the four fields it
-    /// needs.
+    /// The base64 codec for `bytes` fields. The default is `base64_std`.
+    /// A caller can pass a vectorized codec such as `stdx.base64`.
     base64: Base64 = base64_std,
 };
 
@@ -82,7 +81,7 @@ pub const Base64 = struct {
     decode: *const fn (dest: []u8, source: []const u8) std.base64.Error![]const u8,
 };
 
-/// std's base64: scalar, and the only implementation in the standard library.
+/// The standard library codec for padded base64.
 pub const base64_std: Base64 = .{
     .encoded_len = stdEncodedLen,
     .encode = stdEncode,
@@ -662,18 +661,38 @@ const Decoder = struct {
         }
     }
 
+    // Zig 0.17 Scanner.next walks plain ASCII one byte at a time. Resume its
+    // .string state after whole plain blocks. Keep value_start at the first
+    // byte so that the scanner returns the full slice even for a late escape.
+    fn stringToken(d: *Decoder) Error!Scanner.Token {
+        const s = &d.scanner;
+        if (try s.peekNextTokenType() == .string and s.state == .value) {
+            const start = s.cursor + 1;
+            const len = plainStringPrefix(s.input[start..]);
+            if (len != 0) {
+                s.value_start = start;
+                s.cursor = start + len;
+                s.state = .string;
+            }
+        }
+        return d.next();
+    }
+
     fn stringValue(d: *Decoder) Error![]const u8 {
-        const tok = try d.next();
-        defer d.freeToken(tok);
-        const text: []const u8 = switch (tok) {
-            .string, .allocated_string => |s| s,
-            else => return error.UnexpectedToken,
+        const tok = try d.stringToken();
+        return switch (tok) {
+            .string => |s| d.gpa.dupe(u8, s),
+            // nextAlloc used the caller's allocator for the unescaped text.
+            .allocated_string => |s| s,
+            else => {
+                d.freeToken(tok);
+                return error.UnexpectedToken;
+            },
         };
-        return d.gpa.dupe(u8, text);
     }
 
     fn bytesValue(d: *Decoder) Error![]const u8 {
-        const tok = try d.next();
+        const tok = try d.stringToken();
         defer d.freeToken(tok);
         const text: []const u8 = switch (tok) {
             .string, .allocated_string => |s| s,
@@ -689,12 +708,12 @@ const Decoder = struct {
                 try d.take(.object_end);
             },
             .timestamp => {
-                const text = try d.quoted();
+                const text = try d.stringValue();
                 defer d.gpa.free(text);
                 dst.* = wkt.parseTimestamp(text) catch return error.InvalidValue;
             },
             .duration => {
-                const text = try d.quoted();
+                const text = try d.stringValue();
                 defer d.gpa.free(text);
                 dst.* = wkt.parseDuration(text) catch return error.InvalidValue;
             },
@@ -716,18 +735,6 @@ const Decoder = struct {
                 }
             },
         }
-    }
-
-    /// A JSON string, copied: the scanner's slice is only good until the next
-    /// token, and the caller reads nothing else before it is done.
-    fn quoted(d: *Decoder) Error![]const u8 {
-        const tok = try d.next();
-        defer d.freeToken(tok);
-        const text: []const u8 = switch (tok) {
-            .string, .allocated_string => |s| s,
-            else => return error.UnexpectedToken,
-        };
-        return d.gpa.dupe(u8, text);
     }
 
     fn fieldMask(d: *Decoder) Error![]const []const u8 {
@@ -793,6 +800,21 @@ const Decoder = struct {
     }
 };
 
+// RFC 8259 section 7. Leave the first block with a quote, escape, control
+// byte or non-ASCII byte to the scanner, along with any partial block.
+fn plainStringPrefix(text: []const u8) usize {
+    const width = simd.suggestVectorLength(u8) orelse return 0;
+    const Block = @Vector(width, u8);
+    var rest = text;
+    while (rest.len >= width) : (rest = rest[width..]) {
+        const bytes: Block = rest[0..width].*;
+        const stop = (bytes == @as(Block, @splat('"'))) | (bytes == @as(Block, @splat('\\'))) |
+            (bytes < @as(Block, @splat(0x20))) | (bytes >= @as(Block, @splat(0x80)));
+        if (@reduce(.Or, stop)) break;
+    }
+    return text.len - rest.len;
+}
+
 fn parseFloatText(comptime E: type, text: []const u8) Error!E {
     if (mem.eql(u8, text, "NaN")) return math.nan(E);
     if (mem.eql(u8, text, "Infinity")) return math.inf(E);
@@ -843,8 +865,9 @@ fn isCanonicalBase64(text: []const u8) bool {
     if (text.len % 4 != 0) return false;
     const body = mem.trimEnd(u8, text, "=");
     if (text.len - body.len > 2) return false;
-    for (body) |c| {
-        if (c == '-' or c == '_' or c == '=') return false;
+    // In Zig 0.17, findScalar uses vectors but findAny tests each byte.
+    inline for ("-_=") |c| {
+        if (mem.findScalar(u8, body, c) != null) return false;
     }
     return true;
 }
@@ -1278,4 +1301,101 @@ test "the well-known types have their own forms" {
     try testing.expectEqual(@as(usize, 2), back.mask.?.paths.len);
     try testing.expectEqualStrings("user_id", back.mask.?.paths[0]);
     try testing.expectEqualStrings("display_name", back.mask.?.paths[1]);
+}
+
+// A whole number of base64 groups and several blocks of plain ASCII.
+const test_plain = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+test "an escaped string costs no more allocations than the scanner token" {
+    const input = "\"" ++ test_plain ++ "\\nend\"";
+    // Disable in-place resizes so that both runs pay the same cost for the token.
+    var counter: testing.FailingAllocator = .init(testing.allocator, .{ .resize_fail_index = 0 });
+    const gpa = counter.allocator();
+    var scanner: Scanner = .initCompleteInput(gpa, input);
+    defer scanner.deinit();
+    const token = (try scanner.nextAlloc(gpa, .alloc_if_needed)).allocated_string;
+    defer gpa.free(token);
+    const allocations = counter.allocations;
+
+    const result = try decodeLeaky(wkt.StringValue, input, .{}, gpa);
+    defer gpa.free(result.value);
+    try testing.expectEqualStrings(token, result.value);
+    try testing.expectEqual(allocations, counter.allocations - allocations);
+}
+
+fn expectStringParity(input: []const u8) !void {
+    const gpa = testing.allocator;
+    const expected = std.json.parseFromSlice([]const u8, gpa, input, .{}) catch |err| {
+        return testing.expectError(err, decode(wkt.StringValue, input, .{}, gpa));
+    };
+    defer expected.deinit();
+    var actual = try decode(wkt.StringValue, input, .{}, gpa);
+    defer actual.deinit();
+    try testing.expectEqualStrings(expected.value, actual.value.value);
+}
+
+test "string values match std.json on every byte, escapes, and truncated input" {
+    // A complete block follows the first block. A special byte in it must stop the scan.
+    var input: [130]u8 = @splat('a');
+    input[0] = '"';
+    input[input.len - 1] = '"';
+    for (0..256) |byte| {
+        const i = 1 + 64 + byte % 32;
+        input[i] = @intCast(byte);
+        try expectStringParity(&input);
+        input[i] = 'a';
+    }
+
+    const start = " \n\"" ++ test_plain;
+    for ([_][]const u8{
+        start ++ "\"",         start ++ "x\" ",           start ++ "\\\"\\\\\\/\\u0000\"",
+        start ++ "é\\uD834\\uDD1E\"",
+        start ++ "\\uDC00\"",  start ++ "\\uD834\"",      start ++ "\\q\"",
+        start ++ "\xc0\x80\"", start ++ "\xed\xa0\x80\"", start,
+        start ++ "\\",         start ++ "\\u00",          start ++ "\xf0\x90",
+        start ++ "\"{}",
+    }) |text| try expectStringParity(text);
+}
+
+fn checkStringOwnership(gpa: Allocator) !void {
+    var input = ("{\"words\":[ \"" ++ test_plain ++ "\", \"" ++ test_plain ++ "\\n\"]," ++
+        "\"inner\":{\"label\": \"" ++ test_plain ++ "\"},\"note\":\"" ++ test_plain ++ "\"," ++
+        "\"blob\":\"" ++ test_plain ++ "+/8=\",\"id\":7}").*;
+    var parsed = try decode(test_Msg, &input, .{}, gpa);
+    defer parsed.deinit();
+    @memset(&input, 0xff);
+    const value = parsed.value;
+    try testing.expectEqualStrings(test_plain, value.words[0]);
+    try testing.expectEqualStrings(test_plain ++ "\n", value.words[1]);
+    try testing.expectEqualStrings(test_plain, value.inner.label);
+    try testing.expectEqualStrings(test_plain, value.pick.?.note);
+    try testing.expectEqualSlices(u8, &.{ 0xfb, 0xff }, value.blob[48..]);
+    try testing.expectEqual(7, value.id);
+}
+
+test "strings and bytes survive input reuse and release the arena on allocation failure" {
+    try testing.checkAllAllocationFailures(testing.allocator, checkStringOwnership, .{});
+}
+
+test "bytes accept both alphabets and JSON escapes but reject malformed input" {
+    const start = "\"" ++ test_plain;
+    for ([_][]const u8{
+        start ++ "+/8=\"",               start ++ "+/8\"", start ++ "-_8=\"", start ++ "-_8\"",
+        start ++ "\\u002b\\/8\\u003d\"",
+    }) |input| {
+        const result = try decodeLeaky(wkt.BytesValue, input, .{}, testing.allocator);
+        defer testing.allocator.free(result.value);
+        const zeros: [48]u8 = @splat(0);
+        try testing.expectEqualSlices(u8, &zeros, result.value[0..48]);
+        try testing.expectEqualSlices(u8, &.{ 0xfb, 0xff }, result.value[48..]);
+    }
+    const gpa = testing.allocator;
+    for ([_][]const u8{ start ++ "A===\"", start ++ "A=AA\"", start ++ "!AAA\"" }) |input| {
+        try testing.expectError(error.InvalidBase64, decode(wkt.BytesValue, input, .{}, gpa));
+    }
+    try testing.expectError(error.SyntaxError, decode(wkt.BytesValue, start ++ "\n\"", .{}, gpa));
+    try testing.expectError(error.UnexpectedEndOfInput, decode(wkt.BytesValue, start, .{}, gpa));
+    try testing.expectError(error.UnexpectedToken, decode(wkt.StringValue, "42", .{}, gpa));
+    const broken = "{\"words\":[\"" ++ test_plain ++ "\" \"other\"]}";
+    try testing.expectError(error.SyntaxError, decode(test_Msg, broken, .{}, gpa));
 }

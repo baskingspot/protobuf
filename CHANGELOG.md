@@ -7,6 +7,7 @@ All notable changes to protobuf are recorded here. The format follows
 
 ### Changed
 
+- `pb.json.decode` and `pb.json.decodeLeaky` read long ASCII strings and base64 `bytes` faster and reuse the scanner buffer for escaped strings.
 - `pb.FieldDescriptor` requires all four fields: a literal names `encoding`,
   `@"packed"`, and `map` too. The `pb.field`, `pb.string`, `pb.bytes`,
   `pb.sint`, `pb.fixed`, `pb.unpacked`, `pb.map`, and `pb.oneof` helpers spell

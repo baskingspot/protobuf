@@ -259,21 +259,16 @@ names. The parser accepts both spellings whatever this option says.
 
 ## Base64
 
-A `bytes` field is base64, and a large payload spends most of its JSON time in
-the codec. std has one codec, and it is scalar: `pb.json` reaches about 60 MB/s
-of payload with it. `stdx.base64` moves whole vectors per instruction, and the
-same payload goes at about 900 MB/s.
-
-`Options.base64` selects the codec. It is four functions and no state, so this
-package keeps no dependency of its own: a caller that has large payloads brings
-a codec, and a caller that does not pays nothing.
+`Options.base64` selects the codec for `bytes` fields. The default is
+`pb.json.base64_std`. A caller can pass a vectorized codec such as
+`stdx.base64` without a new dependency for other callers.
 
 ### Bringing in stdx.base64
 
 Add the package:
 
 ```sh
-zig fetch --save https://baskingspot.dev/stdx/v0.5.0.tar.gz
+zig fetch --save https://baskingspot.dev/stdx/v0.11.0.tar.gz
 ```
 
 Add the module to the code that calls `pb.json`:
@@ -309,16 +304,15 @@ hash, so two pins of stdx in one graph are two copies of stdx, not one.
 The test in `test/stdx_base64.zig` is this adapter against stdx itself, so a
 change in either API stops the build.
 
-### What the codec does not fix
+### Input and ownership
 
-The decoder walks every character of the JSON string before the codec sees it,
-because the scanner finds the end of the token and checks it. A large `bytes`
-field therefore parses at about 40 MB/s whatever codec is selected. The codec
-moves the decode from 27 MB/s to 42 MB/s and no further.
+The decoder checks the JSON string before it calls the codec. It passes
+standard padded base64 directly to the codec. For URL-safe characters or
+absent padding, the decoder normalizes the text in a temporary buffer.
 
-The codec needs a canonical alphabet, so the parser accepts the URL-safe
-alphabet and missing padding by normalizing the text first. It copies the text
-only when it needs padding; canonical input is decoded in place.
+The decoded bytes never borrow the JSON input. `pb.json.decode` allocates
+those bytes in the result arena. `pb.json.decodeLeaky` uses the allocator
+that the caller supplies.
 
 # Message streams
 

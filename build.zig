@@ -86,13 +86,19 @@ pub fn build(b: *Build) error{LazyDependencyNeeded}!void {
     passthruArgs(b, run_example_tests);
     test_step.dependOn(&run_example_tests.step);
 
-    // Benchmarks. testingx's addBench builds the suite as a fast executable.
+    // testingx builds a fast executable but preserves the mode of each
+    // import. The module for unit tests defaults to debug.
     if (b.lazyImport(@This(), "testingx")) |testingx_build| {
+        const bench_mod = b.createModule(.{
+            .root_source_file = b.path("src/root.zig"),
+            .target = target,
+            .optimize = .fast,
+        });
         const run_bench = testingx_build.addBench(b, .{
             .name = "bench-protobuf",
             .module = testingx_dep.module("testingx"),
             .root_source_file = b.path("bench/bench.zig"),
-            .imports = &.{.{ .name = "protobuf", .module = mod }},
+            .imports = &.{.{ .name = "protobuf", .module = bench_mod }},
         });
         run_bench.addPassthruArgs();
         const bench_step = b.step("bench", "Run benchmarks (fast)");

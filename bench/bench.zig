@@ -90,6 +90,11 @@ pub fn benchmarkMain(b: *testingx.B) !void {
     batch = batch_io.buffered();
 
     try b.add("Decode/Repeated", benchmarkDecodeRepeated);
+    try b.add("JSON/Short", benchmarkJsonText(16, ""));
+    try b.add("JSON/Plain/1KiB", benchmarkJsonText(1024, ""));
+    try b.add("JSON/Plain/64KiB", benchmarkJsonText(65536, ""));
+    try b.add("JSON/Escaped/64KiB", benchmarkJsonText(65536, "\n"));
+    try b.add("JSON/Bytes/1MiB", benchmarkJsonBytes);
 }
 
 fn benchmarkVarintDecode(b: *testingx.B) !void {
@@ -193,6 +198,38 @@ fn benchmarkDecodeRepeated(b: *testingx.B) !void {
     while (try b.loop()) {
         var parsed = try pb.decodeFromSlice(Batch, b.allocator, batch, .{});
         sink +%= parsed.value.nums.len + parsed.value.items.len;
+        parsed.deinit();
+    }
+}
+
+fn benchmarkJsonText(comptime size: comptime_int, comptime suffix: []const u8) testingx.Function {
+    return struct {
+        fn run(b: *testingx.B) !void {
+            var text: [size]u8 = @splat('a');
+            @memcpy(text[size - suffix.len ..], suffix);
+            try benchmarkJson(b, Item, .{ .n = 42, .label = &text });
+        }
+    }.run;
+}
+
+fn benchmarkJsonBytes(b: *testingx.B) !void {
+    const data = try b.allocator.alloc(u8, 1024 * 1024);
+    defer b.allocator.free(data);
+    var rng: std.Random.DefaultPrng = .init(42);
+    rng.random().bytes(data);
+    try benchmarkJson(b, pb.wkt.BytesValue, .{ .value = data });
+}
+
+// The first b.loop call resets the timer and allocation counts after encode.
+fn benchmarkJson(b: *testingx.B, comptime T: type, value: T) !void {
+    var out: Io.Writer.Allocating = .init(b.allocator);
+    defer out.deinit();
+    try pb.json.encode(T, value, .{}, &out.writer);
+    const input = out.written();
+    b.setBytes(@intCast(input.len));
+    while (try b.loop()) {
+        var parsed = try pb.json.decode(T, input, .{}, b.allocator);
+        b.keepAlive(parsed.value);
         parsed.deinit();
     }
 }

@@ -17,6 +17,10 @@ All notable changes to protobuf are recorded here. The format follows
 - `pb.delimited.Reader.started` is required; `pb.delimited.Reader.init` sets
   it, so a reader built with `.init` is unchanged.
 
+### Removed
+
+- `pb.json.Options.base64`, `pb.json.Base64` and `pb.json.base64_std`. Remove the `.base64` option. The protobuf module now depends on `stdx` for base64.
+
 ### Fixed
 
 - `pb.json.encode` returns `error.InvalidValue` for malformed UTF-8 in strings and string map keys instead of number arrays.

@@ -261,52 +261,8 @@ names. The parser accepts both spellings whatever this option says.
 
 ## Base64
 
-`Options.base64` selects the codec for `bytes` fields. The default is
-`pb.json.base64_std`. A caller can pass a vectorized codec such as
-`stdx.base64` without a new dependency for other callers.
-
-### Bringing in stdx.base64
-
-Add the package:
-
-```sh
-zig fetch --save https://baskingspot.dev/stdx/v0.11.0.tar.gz
-```
-
-Add the module to the code that calls `pb.json`:
-
-```zig
-const stdx = b.dependency("stdx", .{ .target = target, .optimize = optimize });
-exe.root_module.addImport("stdx", stdx.module("stdx"));
-```
-
-Describe the codec:
-
-```zig
-const stdx = @import("stdx");
-
-const fast: pb.json.Base64 = .{
-    .encoded_len = stdx.base64.standard.encodedLen,
-    .encode = stdx.base64.standard.encode,
-    .decoded_len = stdx.base64.standard.decodedLen,
-    .decode = stdx.base64.standard.decode,
-};
-```
-
-Pass it to each call:
-
-```zig
-try pb.json.encode(Blob, blob, .{ .base64 = fast }, &out.writer);
-var parsed = try pb.json.decode(Blob, text, .{ .base64 = fast }, gpa);
-```
-
-Keep one stdx pin in a build graph. Zig identifies a package by its URL and
-hash, so two pins of stdx in one graph are two copies of stdx, not one.
-
-The test in `test/stdx_base64.zig` is this adapter against stdx itself, so a
-change in either API stops the build.
-
-### Input and ownership
+`pb.json` uses `stdx.base64.standard` for `bytes`. The protobuf module
+imports `stdx` directly. Callers need no adapter.
 
 The decoder checks the JSON string before it calls the codec. It passes
 standard padded base64 directly to the codec. For URL-safe characters or

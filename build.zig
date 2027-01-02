@@ -5,12 +5,13 @@ pub fn build(b: *Build) error{LazyDependencyNeeded}!void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // The one exported module. Everything below is a developer step, so a
-    // consumer's fetch graph stops at this module.
+    // The JSON codec uses stdx.base64. Only the root package needs testingx.
+    const stdx = b.dependency("stdx", .{ .target = target, .optimize = optimize });
     const mod = b.addModule("protobuf", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "stdx", .module = stdx.module("stdx") }},
     });
 
     if (b.pkg_hash.len != 0) return;
@@ -30,27 +31,6 @@ pub fn build(b: *Build) error{LazyDependencyNeeded}!void {
     const run_mod_tests = b.addRunArtifact(mod_tests);
     passthruArgs(b, run_mod_tests);
     test_step.dependOn(&run_mod_tests.step);
-
-    // The base64 adapter the guide shows, run against stdx so the snippet in
-    // the guide cannot drift away from stdx's API. stdx is a lazy dependency:
-    // only this module and the root build ask for it.
-    if (b.dependencyLazy("stdx", .{ .target = target })) |stdx_dep| {
-        const tests = b.addTest(.{
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("test/stdx_base64.zig"),
-                .target = target,
-                .optimize = optimize,
-                .imports = &.{
-                    .{ .name = "protobuf", .module = mod },
-                    .{ .name = "stdx", .module = stdx_dep.module("stdx") },
-                },
-            }),
-            .test_runner = runner,
-        });
-        const run = b.addRunArtifact(tests);
-        passthruArgs(b, run);
-        test_step.dependOn(&run.step);
-    } else |err| return err;
 
     // The interop tests compare against bytes protoc wrote, kept under
     // test/data. They are their own modules so the package itself does not
@@ -89,10 +69,12 @@ pub fn build(b: *Build) error{LazyDependencyNeeded}!void {
     // testingx builds a fast executable but preserves the mode of each
     // import. The module for unit tests defaults to debug.
     if (b.lazyImport(@This(), "testingx")) |testingx_build| {
+        const bench_stdx = b.dependency("stdx", .{ .target = target, .optimize = .fast });
         const bench_mod = b.createModule(.{
             .root_source_file = b.path("src/root.zig"),
             .target = target,
             .optimize = .fast,
+            .imports = &.{.{ .name = "stdx", .module = bench_stdx.module("stdx") }},
         });
         const run_bench = testingx_build.addBench(b, .{
             .name = "bench-protobuf",

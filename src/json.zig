@@ -43,6 +43,8 @@ const mem = std.mem;
 const Allocator = mem.Allocator;
 const testing = std.testing;
 
+const base64_codec = @import("stdx").base64.standard;
+
 const decode_mod = @import("decode.zig");
 const encode_mod = @import("encode.zig");
 const Cursor = @import("json/Cursor.zig");
@@ -60,52 +62,7 @@ pub const Options = struct {
     /// Accept an object key that no field claims instead of failing with
     /// `error.UnknownField`. The value behind it is skipped.
     ignore_unknown_fields: bool = false,
-    /// The base64 codec for `bytes` fields. The default is `base64_std`.
-    /// A caller can pass a vectorized codec such as `stdx.base64`.
-    base64: Base64 = base64_std,
 };
-
-/// The base64 codec a JSON pass uses for `bytes`. Four functions, no state:
-/// both std and `stdx.base64` fit, and the one selected is the whole of the
-/// dependency question.
-pub const Base64 = struct {
-    /// The byte count `encode` writes for `source_len` input bytes.
-    encoded_len: *const fn (source_len: usize) usize,
-    /// Encode `source` into `dest`, which holds at least
-    /// `encoded_len(source.len)` bytes.
-    encode: *const fn (dest: []u8, source: []const u8) []const u8,
-    /// The exact byte count `decode` produces, or why `source` is not base64.
-    decoded_len: *const fn (source: []const u8) std.base64.Error!usize,
-    /// Decode `source` into `dest`, which holds at least `decoded_len(source)`
-    /// bytes. The result is the bytes written.
-    decode: *const fn (dest: []u8, source: []const u8) std.base64.Error![]const u8,
-};
-
-/// The standard library codec for padded base64.
-pub const base64_std: Base64 = .{
-    .encoded_len = stdEncodedLen,
-    .encode = stdEncode,
-    .decoded_len = stdDecodedLen,
-    .decode = stdDecode,
-};
-
-fn stdEncodedLen(source_len: usize) usize {
-    return std.base64.standard.Encoder.calcSize(source_len);
-}
-
-fn stdEncode(dest: []u8, source: []const u8) []const u8 {
-    return std.base64.standard.Encoder.encode(dest, source);
-}
-
-fn stdDecodedLen(source: []const u8) std.base64.Error!usize {
-    return std.base64.standard.Decoder.calcSizeForSlice(source);
-}
-
-fn stdDecode(dest: []u8, source: []const u8) std.base64.Error![]const u8 {
-    const size = try std.base64.standard.Decoder.calcSizeForSlice(source);
-    try std.base64.standard.Decoder.decode(dest[0..size], source);
-    return dest[0..size];
-}
 
 /// Errors from the JSON grammar, the allocator and the ProtoJSON rules.
 pub const Error = Cursor.Error || error{
@@ -389,17 +346,16 @@ const Encoder = struct {
     /// A chunk is a multiple of three bytes, so every call but the last is
     /// padding-free and lands on a four-character boundary.
     fn base64(e: *Encoder, bytes: []const u8) !void {
-        const codec = e.options.base64;
         const chunk: usize = 3072;
-        var buffer: [chunk / 3 * 4]u8 = undefined;
+        var buffer: [base64_codec.encodedLen(chunk)]u8 = undefined;
 
         try e.io.writeByte('"');
         var rest = bytes;
         while (rest.len > chunk) {
-            try e.io.writeAll(codec.encode(&buffer, rest[0..chunk]));
+            try e.io.writeAll(base64_codec.encode(&buffer, rest[0..chunk]));
             rest = rest[chunk..];
         }
-        if (rest.len > 0) try e.io.writeAll(codec.encode(&buffer, rest));
+        if (rest.len > 0) try e.io.writeAll(base64_codec.encode(&buffer, rest));
         try e.io.writeByte('"');
     }
 
@@ -649,7 +605,7 @@ const Decoder = struct {
     fn bytesValue(d: *Decoder) Error![]const u8 {
         const text = try d.cursor.quoted(d.gpa);
         defer text.release(d.gpa);
-        return decodeBase64(d.gpa, text.slice(), d.options.base64);
+        return decodeBase64(d.gpa, text.slice());
     }
 
     fn readSpecial(d: *Decoder, T: type, comptime form: wkt.Form, dst: *T) Error!void {
@@ -709,19 +665,19 @@ fn parseFloatText(comptime E: type, text: []const u8) Error!E {
     return std.fmt.parseFloat(E, text) catch error.InvalidValue;
 }
 
-/// Base64 into memory the caller owns. The mapping accepts the standard and
-/// URL-safe alphabets, with or without padding, so the text is normalized
-/// before the codec sees it. A codec takes one alphabet and one padding rule.
-fn decodeBase64(gpa: Allocator, text: []const u8, codec: Base64) Error![]const u8 {
+/// Only URL-safe symbols or absent padding need a copy. stdx checks the
+/// alphabet, the position of each pad and the unused bits of the last byte.
+fn decodeBase64(gpa: Allocator, text: []const u8) Error![]const u8 {
     if (text.len == 0) return &.{};
 
-    // Most text is already canonical, and then the normalization is a check
-    // rather than a copy.
     var owned: ?[]u8 = null;
     defer if (owned) |buffer| gpa.free(buffer);
 
     var source = text;
-    if (!isCanonicalBase64(text)) {
+    // Zig 0.17 uses vectors for findScalar but tests each byte in findAny.
+    if (text.len % 4 != 0 or mem.findScalar(u8, text, '-') != null or
+        mem.findScalar(u8, text, '_') != null)
+    {
         const padded = try gpa.alloc(u8, mem.alignForward(usize, text.len, 4));
         owned = padded;
         for (text, 0..) |c, i| {
@@ -735,28 +691,10 @@ fn decodeBase64(gpa: Allocator, text: []const u8, codec: Base64) Error![]const u
         source = padded;
     }
 
-    const size = codec.decoded_len(source) catch return error.InvalidBase64;
+    const size = base64_codec.decodedLen(source) catch return error.InvalidBase64;
     const out = try gpa.alloc(u8, size);
     errdefer gpa.free(out);
-    const written = codec.decode(out, source) catch return error.InvalidBase64;
-    // The allocation is the exact size the codec promised, so a codec that
-    // disagrees with itself is a bug and not a slice to hand back.
-    if (written.len != size) return error.InvalidBase64;
-    return out;
-}
-
-/// Whether `text` is standard base64 with padding, the form every codec in
-/// the world takes: a multiple of four characters, no pad in the middle, and
-/// the standard alphabet.
-fn isCanonicalBase64(text: []const u8) bool {
-    if (text.len % 4 != 0) return false;
-    const body = mem.trimEnd(u8, text, "=");
-    if (text.len - body.len > 2) return false;
-    // In Zig 0.17, findScalar uses vectors but findAny tests each byte.
-    inline for ("-_=") |c| {
-        if (mem.findScalar(u8, body, c) != null) return false;
-    }
-    return true;
+    return base64_codec.decode(out, source) catch error.InvalidBase64;
 }
 
 /// `userName` becomes `user_name`: the field-mask form is camelCase, and the
@@ -798,7 +736,7 @@ test "snake case is the inverse for the paths it writes" {
     try testing.expectEqualStrings("user.display_name", snake);
 }
 
-test "base64 accepts both alphabets and no padding, and a codec can be supplied" {
+test "base64 accepts both alphabets with or without padding" {
     const gpa = testing.allocator;
     const cases = [_]struct { text: []const u8, bytes: []const u8 }{
         .{ .text = "aGVsbG8=", .bytes = "hello" },
@@ -809,43 +747,20 @@ test "base64 accepts both alphabets and no padding, and a codec can be supplied"
         .{ .text = "", .bytes = "" },
     };
     for (cases) |case| {
-        const bytes = try decodeBase64(gpa, case.text, base64_std);
+        const bytes = try decodeBase64(gpa, case.text);
         defer gpa.free(bytes);
         try testing.expectEqualSlices(u8, case.bytes, bytes);
     }
 
-    // Only the padded standard form skips the copy.
-    try testing.expect(isCanonicalBase64("aGVsbG8="));
-    try testing.expect(isCanonicalBase64(""));
-    try testing.expect(!isCanonicalBase64("aGVsbG8"));
-    try testing.expect(!isCanonicalBase64("-_8="));
-    try testing.expect(!isCanonicalBase64("A==="));
+    // Padded standard input needs only the output allocation.
+    var counter: testing.FailingAllocator = .init(gpa, .{ .fail_index = 1 });
+    const result = try decodeLeaky(wkt.BytesValue, "\"+/8=\"", .{}, counter.allocator());
+    defer counter.allocator().free(result.value);
+    try testing.expectEqualSlices(u8, &.{ 0xfb, 0xff }, result.value);
+    try testing.expectEqual(result.value.len, counter.allocated_bytes);
 }
 
-/// A codec that counts calls, to show that `Options.base64` is the one used.
-const Counting = struct {
-    var encoded: usize = 0;
-    var decoded: usize = 0;
-
-    const codec: Base64 = .{
-        .encoded_len = stdEncodedLen,
-        .encode = countEncode,
-        .decoded_len = stdDecodedLen,
-        .decode = countDecode,
-    };
-
-    fn countEncode(dest: []u8, source: []const u8) []const u8 {
-        encoded += 1;
-        return stdEncode(dest, source);
-    }
-
-    fn countDecode(dest: []u8, source: []const u8) std.base64.Error![]const u8 {
-        decoded += 1;
-        return stdDecode(dest, source);
-    }
-};
-
-test "a bytes field larger than a chunk survives, and the codec is the one passed" {
+test "a bytes field across several chunks matches the standard library" {
     const gpa = testing.allocator;
 
     var blob: [8000]u8 = undefined;
@@ -859,26 +774,15 @@ test "a bytes field larger than a chunk survives, and the codec is the one passe
     // chunk arithmetic has to be right.
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    Counting.encoded = 0;
-    Counting.decoded = 0;
-    try encode(test_Msg, .{ .blob = &blob }, .{ .base64 = Counting.codec }, &out.writer);
-    try testing.expect(Counting.encoded > 1);
+    try encode(test_Msg, .{ .blob = &blob }, .{}, &out.writer);
+    const reference = std.base64.standard.Encoder;
+    var buf: [reference.calcSize(blob.len)]u8 = undefined;
+    const body = out.written()["{\"blob\":\"".len .. out.written().len - 2];
+    try testing.expectEqualStrings(reference.encode(&buf, &blob), body);
 
-    var parsed = try decode(
-        test_Msg,
-        out.written(),
-        .{ .base64 = Counting.codec },
-        gpa,
-    );
+    var parsed = try decode(test_Msg, out.written(), .{}, gpa);
     defer parsed.deinit();
-    try testing.expect(Counting.decoded >= 1);
     try testing.expectEqualSlices(u8, &blob, parsed.value.blob);
-
-    // The bytes on the wire are the same whichever codec wrote them.
-    var plain: Io.Writer.Allocating = .init(gpa);
-    defer plain.deinit();
-    try encode(test_Msg, .{ .blob = &blob }, .{}, &plain.writer);
-    try testing.expectEqualStrings(plain.written(), out.written());
 }
 
 const test_Kind = enum(i32) {
@@ -1276,7 +1180,10 @@ test "bytes accept both alphabets and JSON escapes but reject malformed input" {
         try testing.expectEqualSlices(u8, &.{ 0xfb, 0xff }, result.value[48..]);
     }
     const gpa = testing.allocator;
-    for ([_][]const u8{ start ++ "A===\"", start ++ "A=AA\"", start ++ "!AAA\"" }) |input| {
+    for ([_][]const u8{
+        start ++ "A===\"", start ++ "A=AA\"", start ++ "!AAA\"",
+        start ++ "AB==\"", start ++ "AA/\"",  start ++ "AA_\"",
+    }) |input| {
         try testing.expectError(error.InvalidBase64, decode(wkt.BytesValue, input, .{}, gpa));
     }
     try testing.expectError(error.SyntaxError, decode(wkt.BytesValue, start ++ "\n\"", .{}, gpa));

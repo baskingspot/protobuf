@@ -39,12 +39,10 @@
             .hash = "testingx-0.6.0-ib95-yaGAwC1_nvSTOk8ktbCgVfBtDAVTCjNKgXRxBeo",
             .lazy = true,
         },
-        // The vectorized base64 that the guide's adapter brings in, so a test
-        // runs the adapter the guide shows. Lazy: a consumer never fetches it.
+        // The ProtoJSON codec uses stdx.base64 for bytes fields.
         .stdx = .{
             .url = "https://baskingspot.dev/stdx/v0.11.0.tar.gz",
             .hash = "stdx-0.11.0-CcWegjHbGAAN1ghNnJlXKWPI3Hv_2E1Tk9AUE9uJIuUR",
-            .lazy = true,
         },
     },
     // Specifies the set of files and directories that are included in this package.

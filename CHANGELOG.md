@@ -7,6 +7,7 @@ All notable changes to protobuf are recorded here. The format follows
 
 ### Changed
 
+- `pb.json.decode` and `pb.json.decodeLeaky` read long ASCII strings and base64 `bytes` faster and allocate escaped strings once.
 - `pb.FieldDescriptor` requires all four fields: a literal names `encoding`,
   `@"packed"`, and `map` too. The `pb.field`, `pb.string`, `pb.bytes`,
   `pb.sint`, `pb.fixed`, `pb.unpacked`, `pb.map`, and `pb.oneof` helpers spell
@@ -15,6 +16,10 @@ All notable changes to protobuf are recorded here. The format follows
   `pb.Unknown.empty`: `unknown: pb.Unknown = .empty`.
 - `pb.delimited.Reader.started` is required; `pb.delimited.Reader.init` sets
   it, so a reader built with `.init` is unchanged.
+
+### Fixed
+
+- `pb.json.encode` returns `error.InvalidValue` for malformed UTF-8 in strings and string map keys instead of number arrays.
 
 ## [0.3.0] - 2026-12-10
 

@@ -38,7 +38,6 @@
 const std = @import("std");
 const ascii = std.ascii;
 const Io = std.Io;
-const Scanner = std.json.Scanner;
 const math = std.math;
 const mem = std.mem;
 const Allocator = mem.Allocator;
@@ -46,6 +45,8 @@ const testing = std.testing;
 
 const decode_mod = @import("decode.zig");
 const encode_mod = @import("encode.zig");
+const Cursor = @import("json/Cursor.zig");
+const escape = @import("json/escape.zig");
 const proto = @import("proto.zig");
 const wire = @import("wire.zig");
 const wkt = @import("wkt.zig");
@@ -59,10 +60,8 @@ pub const Options = struct {
     /// Accept an object key that no field claims instead of failing with
     /// `error.UnknownField`. The value behind it is skipped.
     ignore_unknown_fields: bool = false,
-    /// The base64 codec for `bytes` fields. The default is std's, which is
-    /// scalar: about 60 MB/s on an M-series core. A caller with large
-    /// payloads passes a vectorized codec; `Base64` has the four fields it
-    /// needs.
+    /// The base64 codec for `bytes` fields. The default is `base64_std`.
+    /// A caller can pass a vectorized codec such as `stdx.base64`.
     base64: Base64 = base64_std,
 };
 
@@ -82,7 +81,7 @@ pub const Base64 = struct {
     decode: *const fn (dest: []u8, source: []const u8) std.base64.Error![]const u8,
 };
 
-/// std's base64: scalar, and the only implementation in the standard library.
+/// The standard library codec for padded base64.
 pub const base64_std: Base64 = .{
     .encoded_len = stdEncodedLen,
     .encode = stdEncode,
@@ -108,9 +107,8 @@ fn stdDecode(dest: []u8, source: []const u8) std.base64.Error![]const u8 {
     return dest[0..size];
 }
 
-/// Every error a JSON codec returns: the scanner's, the allocator's, and the
-/// mapping's own.
-pub const Error = Scanner.AllocError || Allocator.Error || error{
+/// Errors from the JSON grammar, the allocator and the ProtoJSON rules.
+pub const Error = Cursor.Error || error{
     /// An object key that no field claims, with `ignore_unknown_fields` off.
     UnknownField,
     /// A number that the field's enum has no member for.
@@ -120,10 +118,7 @@ pub const Error = Scanner.AllocError || Allocator.Error || error{
     /// A value the field cannot hold: a number out of range, a timestamp that
     /// is not a date, a duration with two signs.
     InvalidValue,
-    /// A token in a place the schema does not allow it.
-    UnexpectedToken,
-    /// A streaming scanner that ran out of buffer. The complete-input scanner
-    /// this package uses does not return it.
+    /// Reserved for compatibility. The decoder takes a complete input slice.
     BufferUnderrun,
 };
 
@@ -147,13 +142,12 @@ pub fn decode(
     var parsed: Parsed(T) = .{ .arena = .init(gpa), .value = undefined };
     errdefer parsed.arena.deinit();
     var d: Decoder = .{
-        .scanner = .initCompleteInput(parsed.arena.allocator(), bytes),
+        .cursor = .init(bytes),
         .gpa = parsed.arena.allocator(),
         .options = options,
     };
-    defer d.scanner.deinit();
     parsed.value = try d.read(T);
-    try d.end();
+    try d.cursor.end();
     return parsed;
 }
 
@@ -161,13 +155,12 @@ pub fn decode(
 /// an allocator that outlives the value.
 pub fn decodeLeaky(comptime T: type, bytes: []const u8, options: Options, gpa: Allocator) Error!T {
     var d: Decoder = .{
-        .scanner = .initCompleteInput(gpa, bytes),
+        .cursor = .init(bytes),
         .gpa = gpa,
         .options = options,
     };
-    defer d.scanner.deinit();
     const value = try d.read(T);
-    try d.end();
+    try d.cursor.end();
     return value;
 }
 
@@ -348,7 +341,7 @@ const Encoder = struct {
     /// digits in quotes.
     fn mapKey(e: *Encoder, comptime k: proto.Field, v: proto.ElemType(k.elem)) !void {
         switch (k.elem) {
-            .string => try std.json.Stringify.value(v, .{}, e.io),
+            .string => try e.string(v),
             .scalar => |s| switch (s) {
                 .bool => try e.io.writeAll(if (v) "\"true\"" else "\"false\""),
                 else => try e.io.print("\"{d}\"", .{v}),
@@ -389,7 +382,7 @@ const Encoder = struct {
     }
 
     fn string(e: *Encoder, s: []const u8) !void {
-        try std.json.Stringify.value(s, .{}, e.io);
+        try escape.write(e.io, s);
     }
 
     /// Standard base64, in chunks, so no allocation is needed for the output.
@@ -465,7 +458,7 @@ const Encoder = struct {
 };
 
 const Decoder = struct {
-    scanner: Scanner,
+    cursor: Cursor,
     gpa: Allocator,
     options: Options,
 
@@ -478,16 +471,12 @@ const Decoder = struct {
     fn readInto(d: *Decoder, comptime T: type, dst: *T) Error!void {
         if (comptime wkt.form(T)) |form| return d.readSpecial(T, form, dst);
 
-        try d.take(.object_begin);
-        while (true) {
-            const key = try d.next();
-            const name: []const u8 = switch (key) {
-                .object_end => return,
-                .string, .allocated_string => |s| s,
-                else => return error.UnexpectedToken,
-            };
-            defer d.freeToken(key);
-            try d.readField(T, name, dst);
+        if (try d.cursor.value(null) != .object) return error.UnexpectedToken;
+        var first = true;
+        while (try d.cursor.more(.object, first)) : (first = false) {
+            const key = try d.cursor.key(d.gpa);
+            defer key.release(d.gpa);
+            try d.readField(T, key.slice(), dst);
         }
     }
 
@@ -503,8 +492,9 @@ const Decoder = struct {
                 return d.readValue(f, &@field(dst, f.name));
             }
         }
-        if (d.options.ignore_unknown_fields) return d.skip();
-        return error.UnknownField;
+        if (!d.options.ignore_unknown_fields) return error.UnknownField;
+        try d.cursor.colon();
+        try d.cursor.skip(d.gpa);
     }
 
     fn readCase(
@@ -514,6 +504,7 @@ const Decoder = struct {
         comptime v: proto.Field,
         dst: anytype,
     ) Error!void {
+        try d.cursor.colon();
         const value = try d.element(proto.ElemType(v.elem), v.elem);
         @field(dst, field_name) = @unionInit(U, v.name, value);
     }
@@ -521,11 +512,8 @@ const Decoder = struct {
     /// `null` is accepted for any field and leaves it as it was, which is the
     /// proto3 JSON rule for a field that is not set.
     fn readValue(d: *Decoder, comptime f: proto.Field, dst: *f.type) Error!void {
-        const kind = try d.scanner.peekNextTokenType();
-        if (kind == .null) {
-            _ = try d.next();
-            return;
-        }
+        try d.cursor.colon();
+        if (try d.cursor.takeNull()) return;
         if (f.repeated) {
             if (f.is_map) return d.readMap(f, dst);
             return d.readArray(f, dst);
@@ -539,24 +527,19 @@ const Decoder = struct {
     }
 
     fn readMap(d: *Decoder, comptime f: proto.Field, dst: *f.type) Error!void {
-        if (try d.scanner.peekNextTokenType() != .object_begin) return error.UnexpectedToken;
-        _ = try d.next();
+        if (try d.cursor.peek() != .object) return error.UnexpectedToken;
+        _ = try d.cursor.value(null);
 
         const E = proto.ElemType(f.elem);
         const kv = comptime proto.mapFields(E);
         var list: std.ArrayList(E) = .empty;
         defer list.deinit(d.gpa);
-        while (true) {
-            const tok = try d.next();
-            const text: []const u8 = switch (tok) {
-                .object_end => break,
-                .string, .allocated_string => |s| s,
-                else => return error.UnexpectedToken,
-            };
-            defer d.freeToken(tok);
-
+        while (try d.cursor.more(.object, list.items.len == 0)) {
+            const key = try d.cursor.key(d.gpa);
             var entry: E = proto.init(E);
-            @field(entry, kv.key.name) = try d.mapKeyValue(kv.key, text);
+            @field(entry, kv.key.name) = try d.mapKeyValue(kv.key, key);
+            errdefer if (kv.key.elem == .string) d.gpa.free(@field(entry, kv.key.name));
+            try d.cursor.colon();
             const V = proto.ElemType(kv.value.elem);
             @field(entry, kv.value.name) = try d.element(V, kv.value.elem);
             try list.append(d.gpa, entry);
@@ -567,11 +550,13 @@ const Decoder = struct {
     fn mapKeyValue(
         d: *Decoder,
         comptime k: proto.Field,
-        text: []const u8,
+        key: Cursor.Text,
     ) Error!proto.ElemType(k.elem) {
+        if (k.elem == .string) return key.take(d.gpa);
+        defer key.release(d.gpa);
+        const text = key.slice();
         const E = proto.ElemType(k.elem);
         return switch (k.elem) {
-            .string => try d.gpa.dupe(u8, text),
             .scalar => |s| switch (s) {
                 .bool => if (mem.eql(u8, text, "true"))
                     true
@@ -586,21 +571,15 @@ const Decoder = struct {
     }
 
     fn readArray(d: *Decoder, comptime f: proto.Field, dst: *f.type) Error!void {
-        if (try d.scanner.peekNextTokenType() != .array_begin) return error.UnexpectedToken;
-        _ = try d.next();
+        if (try d.cursor.peek() != .array) return error.UnexpectedToken;
+        _ = try d.cursor.value(null);
 
         const E = proto.ElemType(f.elem);
         var list: std.ArrayList(E) = .empty;
         defer list.deinit(d.gpa);
-        while (true) {
-            const kind = try d.scanner.peekNextTokenType();
-            if (kind == .array_end) {
-                _ = try d.next();
-                break;
-            }
-            // A null element has no meaning in a repeated field: there is no
-            // presence to clear.
-            if (kind == .null) return error.UnexpectedToken;
+        while (try d.cursor.more(.array, list.items.len == 0)) {
+            // A repeated field has no presence to clear for an individual element.
+            if (try d.cursor.peek() == .null) return error.UnexpectedToken;
             try list.append(d.gpa, try d.element(E, f.elem));
         }
         dst.* = try list.toOwnedSlice(d.gpa);
@@ -624,13 +603,13 @@ const Decoder = struct {
     }
 
     fn scalar(d: *Decoder, comptime E: type) Error!E {
-        const tok = try d.next();
-        defer d.freeToken(tok);
+        const tok = try d.cursor.value(d.gpa);
+        defer tok.release(d.gpa);
 
         const text: []const u8 = switch (tok) {
-            .true => if (E == bool) return true else return error.UnexpectedToken,
-            .false => if (E == bool) return false else return error.UnexpectedToken,
-            .number, .allocated_number, .string, .allocated_string => |t| t,
+            .boolean => |v| if (E == bool) return v else return error.UnexpectedToken,
+            .number => |t| t,
+            .string => |s| s.slice(),
             else => return error.UnexpectedToken,
         };
 
@@ -643,18 +622,18 @@ const Decoder = struct {
     }
 
     fn enumValue(d: *Decoder, comptime E: type) Error!E {
-        const tok = try d.next();
-        defer d.freeToken(tok);
+        const tok = try d.cursor.value(d.gpa);
+        defer tok.release(d.gpa);
 
         switch (tok) {
-            .number, .allocated_number => |text| {
+            .number => |text| {
                 const value = std.fmt.parseInt(@typeInfo(E).@"enum".tag_type, text, 10) catch
                     return error.InvalidValue;
                 return std.enums.fromInt(E, value) orelse error.UnknownEnumTag;
             },
-            .string, .allocated_string => |text| {
+            .string => |text| {
                 inline for (@typeInfo(E).@"enum".field_names) |member| {
-                    if (mem.eql(u8, member, text)) return @field(E, member);
+                    if (mem.eql(u8, member, text.slice())) return @field(E, member);
                 }
                 return error.UnknownEnumTag;
             },
@@ -663,48 +642,38 @@ const Decoder = struct {
     }
 
     fn stringValue(d: *Decoder) Error![]const u8 {
-        const tok = try d.next();
-        defer d.freeToken(tok);
-        const text: []const u8 = switch (tok) {
-            .string, .allocated_string => |s| s,
-            else => return error.UnexpectedToken,
-        };
-        return d.gpa.dupe(u8, text);
+        const text = try d.cursor.quoted(d.gpa);
+        return text.take(d.gpa);
     }
 
     fn bytesValue(d: *Decoder) Error![]const u8 {
-        const tok = try d.next();
-        defer d.freeToken(tok);
-        const text: []const u8 = switch (tok) {
-            .string, .allocated_string => |s| s,
-            else => return error.UnexpectedToken,
-        };
-        return decodeBase64(d.gpa, text, d.options.base64);
+        const text = try d.cursor.quoted(d.gpa);
+        defer text.release(d.gpa);
+        return decodeBase64(d.gpa, text.slice(), d.options.base64);
     }
 
     fn readSpecial(d: *Decoder, T: type, comptime form: wkt.Form, dst: *T) Error!void {
         switch (form) {
             .empty => {
-                try d.take(.object_begin);
-                try d.take(.object_end);
+                if (try d.cursor.value(null) != .object) return error.UnexpectedToken;
+                if (try d.cursor.more(.object, true)) {
+                    _ = try d.cursor.key(null);
+                    return error.UnexpectedToken;
+                }
             },
             .timestamp => {
-                const text = try d.quoted();
-                defer d.gpa.free(text);
-                dst.* = wkt.parseTimestamp(text) catch return error.InvalidValue;
+                const text = try d.cursor.quoted(d.gpa);
+                defer text.release(d.gpa);
+                dst.* = wkt.parseTimestamp(text.slice()) catch return error.InvalidValue;
             },
             .duration => {
-                const text = try d.quoted();
-                defer d.gpa.free(text);
-                dst.* = wkt.parseDuration(text) catch return error.InvalidValue;
+                const text = try d.cursor.quoted(d.gpa);
+                defer text.release(d.gpa);
+                dst.* = wkt.parseDuration(text.slice()) catch return error.InvalidValue;
             },
             .field_mask => dst.paths = try d.fieldMask(),
             .wrapper => {
-                const kind = try d.scanner.peekNextTokenType();
-                if (kind == .null) {
-                    _ = try d.next();
-                    return;
-                }
+                if (try d.cursor.takeNull()) return;
                 const V = wkt.wrapped(T).?;
                 if (comptime V == []const u8) {
                     dst.value = if (comptime wkt.isBytesWrapper(T))
@@ -718,78 +687,18 @@ const Decoder = struct {
         }
     }
 
-    /// A JSON string, copied: the scanner's slice is only good until the next
-    /// token, and the caller reads nothing else before it is done.
-    fn quoted(d: *Decoder) Error![]const u8 {
-        const tok = try d.next();
-        defer d.freeToken(tok);
-        const text: []const u8 = switch (tok) {
-            .string, .allocated_string => |s| s,
-            else => return error.UnexpectedToken,
-        };
-        return d.gpa.dupe(u8, text);
-    }
-
     fn fieldMask(d: *Decoder) Error![]const []const u8 {
-        const text = try d.stringValue();
-        defer d.gpa.free(text);
+        const text = try d.cursor.quoted(d.gpa);
+        defer text.release(d.gpa);
         var list: std.ArrayList([]const u8) = .empty;
         errdefer list.deinit(d.gpa);
-        var rest = text;
+        var rest = text.slice();
         while (rest.len != 0) {
             const comma = mem.findScalar(u8, rest, ',') orelse rest.len;
             try list.append(d.gpa, try snakeCase(d.gpa, rest[0..comma]));
             rest = if (comma == rest.len) "" else rest[comma + 1 ..];
         }
         return list.toOwnedSlice(d.gpa);
-    }
-
-    fn end(d: *Decoder) Error!void {
-        const tok = try d.next();
-        defer d.freeToken(tok);
-        if (std.meta.activeTag(tok) != .end_of_document) return error.UnexpectedToken;
-    }
-
-    fn skip(d: *Decoder) Error!void {
-        const kind = try d.scanner.peekNextTokenType();
-        switch (kind) {
-            .object_begin, .array_begin => {
-                _ = try d.next();
-                var depth: usize = 1;
-                while (depth > 0) {
-                    const inner = try d.scanner.peekNextTokenType();
-                    const tok = try d.next();
-                    d.freeToken(tok);
-                    switch (inner) {
-                        .object_begin, .array_begin => depth += 1,
-                        .object_end, .array_end => depth -= 1,
-                        else => {},
-                    }
-                }
-            },
-            else => {
-                const tok = try d.next();
-                d.freeToken(tok);
-            },
-        }
-    }
-
-    fn take(d: *Decoder, comptime tag: std.meta.Tag(Scanner.Token)) Error!void {
-        const tok = try d.next();
-        defer d.freeToken(tok);
-        if (std.meta.activeTag(tok) != tag) return error.UnexpectedToken;
-    }
-
-    fn next(d: *Decoder) Error!Scanner.Token {
-        return d.scanner.nextAlloc(d.gpa, .alloc_if_needed);
-    }
-
-    fn freeToken(d: *Decoder, tok: Scanner.Token) void {
-        switch (tok) {
-            .allocated_string => |s| d.gpa.free(s),
-            .allocated_number => |s| d.gpa.free(s),
-            else => {},
-        }
     }
 };
 
@@ -843,8 +752,9 @@ fn isCanonicalBase64(text: []const u8) bool {
     if (text.len % 4 != 0) return false;
     const body = mem.trimEnd(u8, text, "=");
     if (text.len - body.len > 2) return false;
-    for (body) |c| {
-        if (c == '-' or c == '_' or c == '=') return false;
+    // In Zig 0.17, findScalar uses vectors but findAny tests each byte.
+    inline for ("-_=") |c| {
+        if (mem.findScalar(u8, body, c) != null) return false;
     }
     return true;
 }
@@ -1137,7 +1047,6 @@ test "floats that JSON cannot say are strings" {
 }
 
 test "trailing characters are refused" {
-    // The scanner sees a second document before `end` does.
     try testing.expectError(
         error.SyntaxError,
         decode(test_Msg, "{} {}", .{}, testing.allocator),
@@ -1221,6 +1130,11 @@ test "a map is an object, and an integer key is a quoted member name" {
     try testing.expectEqualStrings("a", parsed.value.named[0].key);
     try testing.expectEqualStrings("first", parsed.value.named[0].value.label);
 
+    var bad: Io.Writer.Allocating = .init(testing.allocator);
+    defer bad.deinit();
+    const malformed: Msg = .{ .named = &.{.{ .key = "\xff" }} };
+    try testing.expectError(error.InvalidValue, encode(Msg, malformed, .{}, &bad.writer));
+
     // A member name that is not a number is not a key of an integer map.
     try testing.expectError(
         error.InvalidValue,
@@ -1278,4 +1192,163 @@ test "the well-known types have their own forms" {
     try testing.expectEqual(@as(usize, 2), back.mask.?.paths.len);
     try testing.expectEqualStrings("user_id", back.mask.?.paths[0]);
     try testing.expectEqualStrings("display_name", back.mask.?.paths[1]);
+}
+
+// A whole number of base64 groups and several blocks of plain ASCII.
+const test_plain = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+test "an escaped string needs only the exact output allocation" {
+    const input = "\"" ++ test_plain ++ "\\nend\"";
+    var counter: testing.FailingAllocator = .init(testing.allocator, .{ .resize_fail_index = 0 });
+    const gpa = counter.allocator();
+    const result = try decodeLeaky(wkt.StringValue, input, .{}, gpa);
+    defer gpa.free(result.value);
+    try testing.expectEqualStrings(test_plain ++ "\nend", result.value);
+    try testing.expectEqual(1, counter.allocations);
+    try testing.expectEqual(result.value.len, counter.allocated_bytes);
+}
+
+fn expectStringParity(input: []const u8) !void {
+    const gpa = testing.allocator;
+    const expected = std.json.parseFromSlice([]const u8, gpa, input, .{}) catch |err| {
+        return testing.expectError(err, decode(wkt.StringValue, input, .{}, gpa));
+    };
+    defer expected.deinit();
+    var actual = try decode(wkt.StringValue, input, .{}, gpa);
+    defer actual.deinit();
+    try testing.expectEqualStrings(expected.value, actual.value.value);
+}
+
+test "string values match std.json on every byte, escapes, and truncated input" {
+    // A complete block follows the first block. A special byte in it must stop the scan.
+    var input: [130]u8 = @splat('a');
+    input[0] = '"';
+    input[input.len - 1] = '"';
+    for (0..256) |byte| {
+        const i = 1 + 64 + byte % 32;
+        input[i] = @intCast(byte);
+        try expectStringParity(&input);
+        input[i] = 'a';
+    }
+
+    const start = " \n\"" ++ test_plain;
+    for ([_][]const u8{
+        start ++ "\"",                       start ++ "x\" ",       start ++ "\\\"\\\\\\/\\u0000\"",
+        start ++ "é\\uD834\\uDD1E\"",
+        start ++ "\\uDC00\"",                start ++ "\\uD834\"",  "\"\\\\a\\n\"",
+        "\"\\b\\f\\t\\r\\n\\u00e9\\u20ac\"", "\"\\uD800\\uF",       "\"\\uD800\\uD0",
+        start ++ "\\q\"",                    start ++ "\xc0\x80\"", start ++ "\xed\xa0\x80\"",
+        start,                               start ++ "\\",         start ++ "\\u00",
+        start ++ "\xf0\x90",                 start ++ "\"{}",
+    }) |text| try expectStringParity(text);
+}
+
+fn checkStringOwnership(gpa: Allocator) !void {
+    var input = ("{\"words\":[ \"" ++ test_plain ++ "\", \"" ++ test_plain ++ "\\n\"]," ++
+        "\"inner\":{\"label\": \"" ++ test_plain ++ "\"},\"note\":\"" ++ test_plain ++ "\"," ++
+        "\"blob\":\"" ++ test_plain ++ "+/8=\",\"id\":7}").*;
+    var parsed = try decode(test_Msg, &input, .{}, gpa);
+    defer parsed.deinit();
+    @memset(&input, 0xff);
+    const value = parsed.value;
+    try testing.expectEqualStrings(test_plain, value.words[0]);
+    try testing.expectEqualStrings(test_plain ++ "\n", value.words[1]);
+    try testing.expectEqualStrings(test_plain, value.inner.label);
+    try testing.expectEqualStrings(test_plain, value.pick.?.note);
+    try testing.expectEqualSlices(u8, &.{ 0xfb, 0xff }, value.blob[48..]);
+    try testing.expectEqual(7, value.id);
+}
+
+test "strings and bytes survive input reuse and release the arena on allocation failure" {
+    try testing.checkAllAllocationFailures(testing.allocator, checkStringOwnership, .{});
+}
+
+test "bytes accept both alphabets and JSON escapes but reject malformed input" {
+    const start = "\"" ++ test_plain;
+    for ([_][]const u8{
+        start ++ "+/8=\"",               start ++ "+/8\"", start ++ "-_8=\"", start ++ "-_8\"",
+        start ++ "\\u002b\\/8\\u003d\"",
+    }) |input| {
+        const result = try decodeLeaky(wkt.BytesValue, input, .{}, testing.allocator);
+        defer testing.allocator.free(result.value);
+        const zeros: [48]u8 = @splat(0);
+        try testing.expectEqualSlices(u8, &zeros, result.value[0..48]);
+        try testing.expectEqualSlices(u8, &.{ 0xfb, 0xff }, result.value[48..]);
+    }
+    const gpa = testing.allocator;
+    for ([_][]const u8{ start ++ "A===\"", start ++ "A=AA\"", start ++ "!AAA\"" }) |input| {
+        try testing.expectError(error.InvalidBase64, decode(wkt.BytesValue, input, .{}, gpa));
+    }
+    try testing.expectError(error.SyntaxError, decode(wkt.BytesValue, start ++ "\n\"", .{}, gpa));
+    try testing.expectError(error.UnexpectedEndOfInput, decode(wkt.BytesValue, start, .{}, gpa));
+    try testing.expectError(error.UnexpectedToken, decode(wkt.StringValue, "42", .{}, gpa));
+    const broken = "{\"words\":[\"" ++ test_plain ++ "\" \"other\"]}";
+    try testing.expectError(error.SyntaxError, decode(test_Msg, broken, .{}, gpa));
+}
+
+test "encode rejects a malformed UTF-8 string field" {
+    var buf: [128]u8 = undefined;
+    var io: Io.Writer = .fixed(&buf);
+    try testing.expectError(error.InvalidValue, encode(test_Msg, .{ .text = "\xff" }, .{}, &io));
+}
+
+test "skipped fields still obey the JSON grammar" {
+    const gpa = testing.allocator;
+    const options: Options = .{ .ignore_unknown_fields = true };
+    const inputs = [_][]const u8{
+        "{\"x\":true,\"id\":7}",  "{\"x\":[null,{\"y\":false},-1.2e+3],\"id\":7}",
+        "{\"x\":01}",             "{\"x\":-}",
+        "{\"x\":1e+}",            "{\"x\":1.}",
+        "{\"x\":1e-",             "{\"x\":truee}",
+        "{\"x\":fals",            "{\"x\":nux}",
+        "{\"x\":\u{b}0}",         "{\"x\":[1,]}",
+        "{\"x\":{\"y\":1,}}",     "{\"x\":{\"y\" 1}}",
+        "{\"x\":[1}}",            "{\"x\":[\"\\uD800\"]}",
+        "{\"x\":{\"\\q\":null}}", "{\"x\":\"\xff\"}",
+    };
+    for (inputs) |input| {
+        const expected = std.json.parseFromSlice(std.json.Value, gpa, input, .{}) catch |err| {
+            try testing.expectError(err, decode(test_Msg, input, options, gpa));
+            continue;
+        };
+        defer expected.deinit();
+        var actual = try decode(test_Msg, input, options, gpa);
+        defer actual.deinit();
+        try testing.expectEqual(7, actual.value.id);
+    }
+}
+
+test "unknown arrays use a bit per level, not the call stack" {
+    const prefix = "{\"x\":";
+    const suffix = ",\"id\":7}";
+    const depth = 8192;
+    var input: [prefix.len + 2 * depth + suffix.len]u8 = undefined;
+    @memcpy(input[0..prefix.len], prefix);
+    @memset(input[prefix.len..][0..depth], '[');
+    @memset(input[prefix.len + depth ..][0..depth], ']');
+    @memcpy(input[prefix.len + 2 * depth ..], suffix);
+    const options: Options = .{ .ignore_unknown_fields = true };
+    var parsed = try decode(test_Msg, &input, options, testing.allocator);
+    defer parsed.deinit();
+    try testing.expectEqual(7, parsed.value.id);
+}
+
+test "the 4 MiB limit applies to unescape buffers, not plain slices" {
+    const gpa = testing.allocator;
+    const limit = 4 * 1024 * 1024;
+    const input = try gpa.alloc(u8, limit + 4);
+    defer gpa.free(input);
+    @memset(input, 'x');
+    input[0] = '"';
+    input[input.len - 1] = '"';
+    const plain = try decodeLeaky(wkt.StringValue, input, .{}, gpa);
+    defer gpa.free(plain.value);
+    try testing.expectEqual(limit + 2, plain.value.len);
+    @memcpy(input[1..3], "\\n");
+    try testing.expectError(error.ValueTooLong, decode(wkt.StringValue, input, .{}, gpa));
+    input[input.len - 2] = '"';
+    const exact = try decodeLeaky(wkt.StringValue, input[0 .. input.len - 1], .{}, gpa);
+    defer gpa.free(exact.value);
+    try testing.expectEqual(limit, exact.value.len);
+    try testing.expectEqual('\n', exact.value[0]);
 }
